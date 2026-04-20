@@ -1,0 +1,256 @@
+---
+title: "Multi-agent orchestration and industry pipelines"
+description: "Run agents sequentially as a custom pipeline or pick a curated industry pack, then poll orchestration and step status until all agents complete."
+---
+
+Orchestration lets you chain multiple agents into a sequential pipeline with a single API call. When each step finishes successfully, the next agent is enqueued automatically. If any step fails, the orchestration stops immediately and is marked `failed`. You can define a custom agent order or use one of the 11 built-in industry packs that encode curated, auditable sequences per vertical.
+
+<Note>
+  Only one orchestration can be active per job at a time. If you start a new orchestration while one is still `running`, the API returns 409. Wait for the current orchestration to reach `completed` or `failed` before starting another.
+</Note>
+
+## Start a custom orchestration
+
+**POST /v1/jobs/\{job_id\}/agent-runs/orchestrate**
+
+Run a custom list of agents in order. Each agent in `steps` runs sequentially; you provide the order.
+
+### Request body
+
+<ParamField body="steps" type="AgentKind[]" required>
+  Ordered list of agent kinds to run, 1–24 agents. Valid values: `synthesis`, `risk_review`, `incident_brief`, `compliance_brief`, `loss_prevention`, `perimeter_chain`, `privacy_review`.
+</ParamField>
+
+<ParamField body="force" type="boolean" default="false">
+  When `true`, each step bypasses cached results and re-runs the full LLM call.
+</ParamField>
+
+### Response — 202 Accepted
+
+<ResponseField name="orchestration_id" type="string">
+  Unique ID for this orchestration. Use it to poll overall pipeline status.
+</ResponseField>
+
+<ResponseField name="job_id" type="string">
+  The job this orchestration belongs to.
+</ResponseField>
+
+<ResponseField name="steps" type="string[]">
+  The agent sequence as provided.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Initial status — always `running` on creation.
+</ResponseField>
+
+<ResponseField name="current_step" type="integer">
+  Zero-based index of the step currently executing.
+</ResponseField>
+
+<ResponseField name="total_steps" type="integer">
+  Total number of steps in this orchestration.
+</ResponseField>
+
+<ResponseField name="force" type="boolean">
+  Whether cache bypass is enabled for all steps.
+</ResponseField>
+
+<ResponseField name="head_run_id" type="string">
+  Run ID of the first (currently active) agent step. Poll `GET /v1/agent-runs/{head_run_id}` to track the active step.
+</ResponseField>
+
+<ResponseField name="poll_url" type="string">
+  Convenience URL: `/v1/agent-orchestrations/{orchestration_id}`.
+</ResponseField>
+
+<ResponseField name="head_run_poll_url" type="string">
+  Convenience URL: `/v1/agent-runs/{head_run_id}`.
+</ResponseField>
+
+<ResponseField name="detail" type="string">
+  Human-readable polling hint.
+</ResponseField>
+
+```bash Start custom orchestration
+curl -s -X POST http://localhost/v1/jobs/JOB_ID/agent-runs/orchestrate \
+  -H "Content-Type: application/json" \
+  -d '{"steps": ["synthesis", "risk_review", "incident_brief"], "force": false}'
+```
+
+---
+
+## Start an industry pipeline
+
+**POST /v1/jobs/\{job_id\}/agent-runs/orchestrate/industry**
+
+Start a named industry pipeline using a curated, static agent sequence designed for a specific vertical. Prefer this over ad-hoc `steps` when you want reproducible, auditable multi-agent runs.
+
+### Request body
+
+<ParamField body="industry" type="string" required>
+  The industry pack to use. One of: `general`, `retail_qsr`, `logistics_warehouse`, `manufacturing`, `commercial_real_estate`, `transportation_hubs`, `critical_infrastructure`, `banking_atm`, `hospitality_venues`, `education_campus`, `healthcare_facilities`.
+</ParamField>
+
+<ParamField body="force" type="boolean" default="false">
+  When `true`, each step bypasses cached results and re-runs the full LLM call.
+</ParamField>
+
+### Response — 202 Accepted
+
+Same shape as the custom orchestration response, with the addition of:
+
+<ResponseField name="industry_pack" type="string">
+  The named industry pack that determined the agent order.
+</ResponseField>
+
+The `steps` field in the response contains the full resolved agent sequence for that pack. For reference, the curated sequences are:
+
+| Industry pack | Agent sequence |
+|---|---|
+| `general` | synthesis → risk_review → incident_brief → compliance_brief → loss_prevention → perimeter_chain → privacy_review |
+| `retail_qsr` | synthesis → loss_prevention → risk_review → incident_brief → privacy_review → compliance_brief → perimeter_chain |
+| `logistics_warehouse` | synthesis → compliance_brief → perimeter_chain → risk_review → incident_brief → privacy_review → loss_prevention |
+| `manufacturing` | synthesis → compliance_brief → risk_review → incident_brief → perimeter_chain → privacy_review |
+| `commercial_real_estate` | synthesis → perimeter_chain → risk_review → incident_brief → privacy_review → compliance_brief |
+| `transportation_hubs` | synthesis → risk_review → perimeter_chain → incident_brief → privacy_review → compliance_brief → loss_prevention |
+| `critical_infrastructure` | synthesis → perimeter_chain → risk_review → compliance_brief → incident_brief → privacy_review |
+| `banking_atm` | synthesis → loss_prevention → risk_review → privacy_review → incident_brief → compliance_brief |
+| `hospitality_venues` | synthesis → loss_prevention → risk_review → incident_brief → privacy_review → compliance_brief → perimeter_chain |
+| `education_campus` | synthesis → risk_review → perimeter_chain → incident_brief → privacy_review → compliance_brief |
+| `healthcare_facilities` | synthesis → privacy_review → risk_review → compliance_brief → incident_brief → perimeter_chain |
+
+```bash Start industry pipeline
+curl -s -X POST http://localhost/v1/jobs/JOB_ID/agent-runs/orchestrate/industry \
+  -H "Content-Type: application/json" \
+  -d '{"industry": "retail_qsr", "force": false}'
+```
+
+---
+
+## Poll orchestration status
+
+**GET /v1/agent-orchestrations/\{orch_id\}**
+
+Returns the current state of an orchestration. Poll until `status` is `completed` or `failed`.
+
+### Response — AgentOrchestrationOut
+
+<ResponseField name="id" type="string">
+  Orchestration ID.
+</ResponseField>
+
+<ResponseField name="job_id" type="string">
+  Parent job ID.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  One of: `running`, `completed`, `failed`.
+</ResponseField>
+
+<ResponseField name="steps" type="string[]">
+  Ordered list of agent kinds in this orchestration.
+</ResponseField>
+
+<ResponseField name="current_step" type="integer">
+  Zero-based index of the step currently executing (or the last step when `completed` or `failed`).
+</ResponseField>
+
+<ResponseField name="total_steps" type="integer">
+  Total number of steps.
+</ResponseField>
+
+<ResponseField name="force" type="boolean">
+  Whether cache bypass is active for all steps.
+</ResponseField>
+
+<ResponseField name="industry_pack" type="string">
+  Set to the named pack if this orchestration was started via the industry endpoint, otherwise `null`.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Error message if `status` is `failed`, otherwise `null`.
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  ISO 8601 creation timestamp.
+</ResponseField>
+
+<ResponseField name="updated_at" type="string">
+  ISO 8601 last-updated timestamp.
+</ResponseField>
+
+---
+
+## List orchestrations for a job
+
+**GET /v1/jobs/\{job_id\}/agent-orchestrations**
+
+Returns all orchestrations for a job, newest first.
+
+### Query parameters
+
+<ParamField query="limit" type="number" default="20">
+  Maximum number of orchestrations to return. Capped at 50.
+</ParamField>
+
+### Response
+
+<ResponseField name="items" type="AgentOrchestrationOut[]">
+  Array of orchestration objects. See [Poll orchestration status](#poll-orchestration-status) for field definitions.
+</ResponseField>
+
+---
+
+## Complete polling flow
+
+The following example walks through a full orchestration lifecycle using the `retail_qsr` industry pack and reads the synthesis result once the pipeline completes.
+
+<Steps>
+
+<Step title="Start the industry orchestration">
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/JOB_ID/agent-runs/orchestrate/industry \
+  -H "Content-Type: application/json" \
+  -d '{"industry": "retail_qsr", "force": false}'
+```
+
+Save `orchestration_id` and `head_run_id` from the response.
+
+</Step>
+
+<Step title="Poll orchestration status">
+
+```bash
+curl -s http://localhost/v1/agent-orchestrations/ORCH_ID
+```
+
+Repeat until `status` is `completed` or `failed`. While `status` is `running`, `current_step` increments as each agent finishes.
+
+</Step>
+
+<Step title="Track the active step">
+
+While the orchestration is running, poll the active agent run to see per-step progress:
+
+```bash
+curl -s http://localhost/v1/agent-runs/HEAD_RUN_ID
+```
+
+`status` transitions from `pending` → `processing` → `completed` (or `failed`). When this step completes, the next run is enqueued automatically — fetch the updated orchestration to get the new active run ID if needed.
+
+</Step>
+
+<Step title="Read the synthesis result">
+
+Once the orchestration is `completed`, read any agent's result directly from its shortcut endpoint:
+
+```bash
+curl -s http://localhost/v1/jobs/JOB_ID/agents/synthesis
+```
+
+Repeat for any other agent in the pipeline: `/agents/risk-review`, `/agents/loss-prevention`, etc.
+
+</Step>
+
+</Steps>

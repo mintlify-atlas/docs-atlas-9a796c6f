@@ -1,0 +1,184 @@
+---
+title: "POST /v1/search — hybrid RAG text search"
+description: "Search across all indexed video analysis results using vector search, BM25, and SigLIP frame embeddings fused with Reciprocal Rank Fusion."
+---
+
+The `POST /v1/search` endpoint queries everything Overwatch has indexed — chunk observations, security and logistics events, agent outputs, and SigLIP frame embeddings — in a single call. Under the hood it runs a ChromaDB vector search, a BM25 keyword search, and an optional SigLIP cross-modal frame search, then fuses the three ranked lists with Reciprocal Rank Fusion (RRF) to produce a single relevance-ordered result set. You can optionally ask the server to generate a short LLM answer from the top results.
+
+<Note>
+  Search requires `SEARCH_ENABLED=true` (the default). If the indexer is not initialised, the endpoint returns `503 Service Unavailable`. Verify the subsystem status with `GET /v1/health` or `GET /v1/search/index-status`.
+</Note>
+
+---
+
+## POST /v1/search
+
+### Request body
+
+<ParamField body="query" type="string" required placeholder="1–2000 characters">
+  The search query. Accepts natural language or keyword phrases.
+</ParamField>
+
+<ParamField body="limit" type="number" default="10">
+  Maximum number of results to return. Must be between `1` and `50`.
+</ParamField>
+
+<ParamField body="job_ids" type="string[]">
+  Restrict results to these job IDs. Omit to search across all jobs.
+</ParamField>
+
+<ParamField body="agent_types" type="string[]">
+  Filter results by agent type. Common values: `"chunk_analysis"`, `"risk_review"`, `"synthesis"`, `"frame_embed"`. Omit to include all agent types.
+</ParamField>
+
+<ParamField body="severity" type="string">
+  Filter text results by severity label. Common values: `"high"`, `"medium"`, `"low"`. Frame results are not filtered by severity.
+</ParamField>
+
+<ParamField body="synthesize_answer" type="boolean" default="false">
+  When `true`, the server generates a concise LLM answer from the top results and returns it in the `answer` field. Has no effect if the server-side feature is disabled.
+</ParamField>
+
+<Note>
+  Answer synthesis requires both `VLLM_BASE_URL` and `SEARCH_ANSWER_ENABLED=true`. If either is missing, `synthesize_answer` is silently ignored and `answer` remains `null`.
+</Note>
+
+<ParamField body="include_frames" type="boolean" default="true">
+  When `true`, SigLIP frame embedding results are included alongside text analysis results and fused into the ranked list. Set to `false` to retrieve only text-based results.
+</ParamField>
+
+### Example request
+
+```json
+{
+  "query": "forklift near pedestrian loading dock",
+  "limit": 10,
+  "job_ids": ["abc123"],
+  "severity": "high",
+  "synthesize_answer": true,
+  "include_frames": true
+}
+```
+
+```bash
+curl -s -X POST http://localhost/v1/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "forklift near pedestrian loading dock",
+    "limit": 10,
+    "job_ids": ["abc123"],
+    "severity": "high",
+    "synthesize_answer": true,
+    "include_frames": true
+  }'
+```
+
+### Response
+
+<ResponseField name="query" type="string" required>
+  The query string you submitted.
+</ResponseField>
+
+<ResponseField name="answer" type="string | null">
+  LLM-synthesized answer drawn from the top results. `null` unless `synthesize_answer=true` and the feature is enabled server-side.
+</ResponseField>
+
+<ResponseField name="results" type="SearchResult[]" required>
+  Ranked list of matching results. Each item contains the text content, a relevance score, and a citation.
+
+  <Expandable title="SearchResult properties">
+    <ResponseField name="text" type="string" required>
+      The matched text content — a chunk observation, agent output excerpt, or frame timestamp label.
+    </ResponseField>
+
+    <ResponseField name="score" type="number" required>
+      RRF relevance score. Higher values indicate stronger relevance across all fused rankings.
+    </ResponseField>
+
+    <ResponseField name="source" type="object" required>
+      Citation pointing to the exact origin of the result.
+
+      <Expandable title="SearchSource properties">
+        <ResponseField name="job_id" type="string" required>
+          ID of the job that produced this result.
+        </ResponseField>
+
+        <ResponseField name="source_path" type="string" required>
+          Absolute server-side path to the video file.
+        </ResponseField>
+
+        <ResponseField name="video_filename" type="string" required>
+          Filename of the source video (derived from `source_path`).
+        </ResponseField>
+
+        <ResponseField name="chunk_index" type="number | null">
+          Zero-based chunk index for chunk analysis results, or frame index for frame results. `null` for agent-level outputs.
+        </ResponseField>
+
+        <ResponseField name="start_pts_ms" type="number | null">
+          Start timestamp of the chunk or frame in milliseconds from the start of the video. `null` if not applicable.
+        </ResponseField>
+
+        <ResponseField name="end_pts_ms" type="number | null">
+          End timestamp of the chunk in milliseconds. `null` for frame results and agent-level outputs.
+        </ResponseField>
+
+        <ResponseField name="agent_type" type="string" required>
+          The agent or indexer that produced this document. Examples: `"chunk_analysis"`, `"risk_review"`, `"frame_embed"`.
+        </ResponseField>
+
+        <ResponseField name="content_type" type="string" required>
+          Document content type. Examples: `"observation"`, `"security"`, `"agent_result"`, `"frame"`.
+        </ResponseField>
+
+        <ResponseField name="severity" type="string | null">
+          Severity label attached to the source event, if any. `null` for frame results and non-severity content.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="total_found" type="number" required>
+  Total number of documents that matched across all three search backends before the `limit` was applied. Useful for understanding result breadth.
+</ResponseField>
+
+---
+
+## GET /v1/search/index-status
+
+Check the current state of the text search and frame search indexes.
+
+```bash
+curl -s http://localhost/v1/search/index-status
+```
+
+### Response
+
+<ResponseField name="enabled" type="boolean" required>
+  `true` if the text search indexer is initialised and ready.
+</ResponseField>
+
+<ResponseField name="total_documents" type="number" required>
+  Total number of documents across all jobs in the text collection.
+</ResponseField>
+
+<ResponseField name="collection_name" type="string" required>
+  Name of the ChromaDB collection used for text embeddings (default: `"overwatch_events"`).
+</ResponseField>
+
+<ResponseField name="embedding_model" type="string" required>
+  Sentence-transformers model used for text embeddings (default: `"BAAI/bge-small-en-v1.5"`).
+</ResponseField>
+
+<ResponseField name="frame_search_enabled" type="boolean" required>
+  `true` if the SigLIP frame indexer is initialised.
+</ResponseField>
+
+<ResponseField name="total_frames" type="number" required>
+  Total number of frame embeddings across all jobs. `0` if frame search is disabled.
+</ResponseField>
+
+<ResponseField name="frame_embed_model" type="string" required>
+  SigLIP model used for frame embeddings (default: `"google/siglip-base-patch16-224"`). Empty string if frame search is disabled.
+</ResponseField>

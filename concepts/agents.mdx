@@ -1,0 +1,154 @@
+---
+title: "Job-level AI agents and industry pipelines in Overwatch"
+description: "Explore the seven text-only agents, how the async queue and orchestration work, and how the 11 industry pipelines order agents per vertical."
+---
+
+After a video job completes, Overwatch exposes seven job-level AI agents that run text-only analysis over the stored `JobSummaryPayload`. You can run a single agent, compose a custom ordered sequence, or trigger one of 11 pre-built industry pipelines with a single API call.
+
+## The seven agents
+
+All agents receive the same input — the job's `summary_json` — and each produces a typed Pydantic result that is stored in SQLite and indexed into ChromaDB for hybrid search.
+
+| Agent | Purpose | Key output fields |
+|-------|---------|-------------------|
+| `synthesis` | Cross-chunk executive summary for operators | `executive_summary`, `key_observations`, `security_highlights`, `logistics_highlights`, `attendance_summary`, `recommended_actions` |
+| `risk_review` | Security and operational risk triage | `overall_risk` (low/medium/high), `requires_immediate_review`, `risk_factors`, `operator_notes`, `mitigations_suggested` |
+| `incident_brief` | Incident-style narrative for handoff | `narrative`, `key_moments`, `situational_factors`, `suggested_followups` |
+| `compliance_brief` | SOP alignment and gap identification | `overall_alignment`, `observed_practices`, `gaps_or_concerns`, `recommended_verifications`, `notes` |
+| `loss_prevention` | LP-focused narrative without identities | `narrative`, `behavioral_observations`, `risk_level`, `suggested_actions` |
+| `perimeter_chain` | Ordered boundary and access storyline | `chain_narrative`, `key_events`, `zones_or_segments`, `follow_up_checks` |
+| `privacy_review` | Identity inference risk assessment | `overall_privacy_risk`, `identity_inference_risks`, `sensitive_descriptors`, `safe_output_guidance`, `summary` |
+
+<Note>
+Agent results are cached by default. If a successful result already exists for a given agent and job, the worker returns the cached result without calling the LLM. Pass `"force": true` in your request body to bypass the cache and re-run the agent.
+</Note>
+
+## Async queue model
+
+Every agent run is asynchronous. You enqueue a run with a `POST` request and receive a `202 Accepted` response with a `run_id`. You then poll for the result.
+
+<Steps>
+  <Step title="Enqueue the agent">
+    Send a `POST` request to start an agent run. The body requires `agent` (the agent kind) and an optional `force` flag:
+
+    ```bash
+    curl -s -X POST http://localhost/v1/jobs/{job_id}/agent-runs \
+      -H 'Content-Type: application/json' \
+      -d '{"agent": "synthesis", "force": false}'
+    ```
+
+    The response contains the `run_id` and an initial status of `pending`.
+  </Step>
+  <Step title="Poll for completion">
+    Use the `run_id` to poll the agent run status until it reaches `completed` or `failed`:
+
+    ```bash
+    curl -s http://localhost/v1/agent-runs/{run_id}
+    ```
+
+    The response includes `status`, and once completed, a `result` field containing the typed agent output.
+  </Step>
+</Steps>
+
+Possible status values are `pending`, `processing`, `completed`, and `failed`. On failure, the `error` field describes what went wrong.
+
+## Orchestration: running agents in sequence
+
+You can run multiple agents in a defined order using orchestration. When step *k* finishes successfully, step *k+1* is enqueued automatically. If any step fails, the orchestration stops and is marked `failed`.
+
+### Custom sequence
+
+To run a custom ordered sequence of agents, `POST` to the orchestrate endpoint with your desired `steps` array:
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/{job_id}/agent-runs/orchestrate \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "steps": ["synthesis", "risk_review", "incident_brief"],
+    "force": false
+  }'
+```
+
+The response returns an `AgentOrchestrationOut` with an orchestration `id` and `status`. Only one orchestration can be running per job at a time — a second `POST` while one is running returns `409 Conflict`.
+
+### Industry pipelines
+
+Industry pipelines are pre-built static agent sequences curated for specific verticals. Run them with a single call:
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/{job_id}/agent-runs/orchestrate/industry \
+  -H 'Content-Type: application/json' \
+  -d '{"industry": "retail_qsr", "force": false}'
+```
+
+## The 11 industry pipelines
+
+Each pipeline is a curated, fixed agent order optimised for the concerns of that industry vertical. The ordering reflects priority — for example, `retail_qsr` runs `loss_prevention` early for shrink narrative, while `healthcare_facilities` runs `privacy_review` first given regulatory sensitivity.
+
+<AccordionGroup>
+  <Accordion title="general">
+    `synthesis` → `risk_review` → `incident_brief` → `compliance_brief` → `loss_prevention` → `perimeter_chain` → `privacy_review`
+
+    Full seven-agent sweep. Use this as a baseline when no specific vertical applies.
+  </Accordion>
+  <Accordion title="retail_qsr">
+    `synthesis` → `loss_prevention` → `risk_review` → `incident_brief` → `privacy_review` → `compliance_brief` → `perimeter_chain`
+
+    Loss prevention promoted early for shrink and behavioural observation narrative.
+  </Accordion>
+  <Accordion title="logistics_warehouse">
+    `synthesis` → `compliance_brief` → `perimeter_chain` → `risk_review` → `incident_brief` → `privacy_review` → `loss_prevention`
+
+    SOP compliance and perimeter coverage prioritised for dock and warehouse environments.
+  </Accordion>
+  <Accordion title="manufacturing">
+    `synthesis` → `compliance_brief` → `risk_review` → `incident_brief` → `perimeter_chain` → `privacy_review`
+
+    Safety SOP alignment and operational risk lead for plant floor contexts.
+  </Accordion>
+  <Accordion title="commercial_real_estate">
+    `synthesis` → `perimeter_chain` → `risk_review` → `incident_brief` → `privacy_review` → `compliance_brief`
+
+    Perimeter and access chain leads given multi-tenant and lobby-heavy environments.
+  </Accordion>
+  <Accordion title="transportation_hubs">
+    `synthesis` → `risk_review` → `perimeter_chain` → `incident_brief` → `privacy_review` → `compliance_brief` → `loss_prevention`
+
+    Risk and perimeter chain prioritised for high-throughput public spaces.
+  </Accordion>
+  <Accordion title="critical_infrastructure">
+    `synthesis` → `perimeter_chain` → `risk_review` → `compliance_brief` → `incident_brief` → `privacy_review`
+
+    Perimeter and compliance lead for utilities, data centres, and restricted sites.
+  </Accordion>
+  <Accordion title="banking_atm">
+    `synthesis` → `loss_prevention` → `risk_review` → `privacy_review` → `incident_brief` → `compliance_brief`
+
+    LP and privacy early for customer-facing financial environments.
+  </Accordion>
+  <Accordion title="hospitality_venues">
+    `synthesis` → `loss_prevention` → `risk_review` → `incident_brief` → `privacy_review` → `compliance_brief` → `perimeter_chain`
+
+    LP narrative and guest safety prioritised for hotels and event venues.
+  </Accordion>
+  <Accordion title="education_campus">
+    `synthesis` → `risk_review` → `perimeter_chain` → `incident_brief` → `privacy_review` → `compliance_brief`
+
+    Risk and perimeter chain prioritised for campus access and safeguarding contexts.
+  </Accordion>
+  <Accordion title="healthcare_facilities">
+    `synthesis` → `privacy_review` → `risk_review` → `compliance_brief` → `incident_brief` → `perimeter_chain`
+
+    Privacy review runs immediately after synthesis given regulatory sensitivity in clinical environments.
+  </Accordion>
+</AccordionGroup>
+
+## Polling the orchestration status
+
+You can track the progress of any orchestration by its `id`:
+
+```bash
+curl -s http://localhost/v1/agent-orchestrations/{orchestration_id}
+```
+
+The response includes the current `step`, the full `steps` list, and the overall `status`. When started via an industry pipeline, the `industry_pack` field reflects which pack was used.

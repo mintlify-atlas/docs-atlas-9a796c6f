@@ -1,0 +1,137 @@
+---
+title: "Create and upload jobs via the Overwatch API"
+description: "Two ways to submit a video for analysis: reference a file already in INGEST_DIR by name or path, or upload a file directly using multipart form data."
+---
+
+Before Overwatch can analyse a video, you create a job that tells the pipeline where to find the file. You have two options: reference a file that already exists inside `INGEST_DIR` (useful when the file is already present in the ingest volume), or upload the file directly via multipart form data (useful when the file lives on a remote machine or in CI). Both endpoints return a `JobRecord` with `201 Created` and immediately enqueue the video for processing.
+
+---
+
+## POST /v1/jobs — reference a file by name or path
+
+Submit a JSON body with **exactly one** of `filename` or `source_path`.
+
+<Warning>
+  When running inside Docker, `source_path` must be the path **inside the container** (e.g. `/data/ingest/warehouse-1.mp4`), not the host path. Use `filename` instead to avoid path confusion — it is always resolved relative to `INGEST_DIR`.
+</Warning>
+
+### Request body
+
+<ParamField body="filename" type="string">
+  Basename of the file inside `INGEST_DIR` — no directory separators allowed. Overwatch resolves it as `INGEST_DIR / filename`. Best choice for Docker deployments.
+</ParamField>
+
+<ParamField body="source_path" type="string">
+  Absolute path to the file **inside the same environment as the API**. In Docker, this is the container path (e.g. `/data/ingest/sub/video.mp4`). The path must be under `INGEST_DIR`.
+</ParamField>
+
+You must provide exactly one of the two fields. Providing both or neither returns `400 Bad Request`.
+
+### curl examples
+
+<CodeGroup>
+
+```bash filename only
+curl -s -X POST http://localhost/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"filename":"warehouse-1.mp4"}'
+```
+
+```bash source_path (container path)
+curl -s -X POST http://localhost/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"source_path":"/data/ingest/warehouse-1.mp4"}'
+```
+
+</CodeGroup>
+
+### Response — `201 Created`
+
+Returns a `JobRecord`. The `status` field will be `"pending"` immediately after creation.
+
+```json
+{
+  "id": "a1b2c3d4",
+  "source_type": "file",
+  "source_path": "/data/ingest/warehouse-1.mp4",
+  "status": "pending",
+  "created_at": "2025-04-01T10:00:00Z",
+  "updated_at": "2025-04-01T10:00:00Z",
+  "error": null,
+  "meta": { "fingerprint": "52428800:1743504000000000000", "ingest": "api" },
+  "summary": null
+}
+```
+
+### Error responses
+
+| Status | Reason |
+|--------|--------|
+| `400` | Both or neither of `filename` / `source_path` were provided |
+| `400` | `filename` contains path separators (`/` or `\`) |
+| `400` | `source_path` is not under `INGEST_DIR` |
+| `400` | The resolved file does not exist on disk |
+
+---
+
+## POST /v1/jobs/upload — upload a file directly
+
+Send the video as multipart form data. Overwatch saves the file under `INGEST_DIR` with a UUID-prefixed name and immediately enqueues it for processing.
+
+### Request
+
+The request body must be `multipart/form-data` with a single `file` field.
+
+<ParamField body="file" type="file" required>
+  The video file to upload. The filename is sanitised and prefixed with a UUID before storage. Supported extensions are determined by the `INGEST_SUFFIXES` setting (default: `.mp4`, `.mkv`, `.mov`, and others).
+</ParamField>
+
+### curl example
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/upload \
+  -F "file=@/path/to/local/video.mp4"
+```
+
+### Response — `201 Created`
+
+Returns the same `JobRecord` structure as `POST /v1/jobs`.
+
+```json
+{
+  "id": "e5f6g7h8",
+  "source_type": "file",
+  "source_path": "/data/ingest/3f2a1b0c_warehouse-2.mp4",
+  "status": "pending",
+  "created_at": "2025-04-01T10:10:00Z",
+  "updated_at": "2025-04-01T10:10:00Z",
+  "error": null,
+  "meta": { "fingerprint": "104857600:1743504600000000000", "ingest": "upload" },
+  "summary": null
+}
+```
+
+### Error responses
+
+| Status | Reason |
+|--------|--------|
+| `400` | Unsupported file extension or invalid filename |
+| `413` | File exceeds `MAX_UPLOAD_BYTES` (default 512 MiB) |
+
+<Note>
+  The upload size limit is controlled by the `MAX_UPLOAD_BYTES` environment variable (default `536870912`, i.e. 512 MiB). The server enforces this limit both via the `Content-Length` header and by counting streamed bytes — so the check applies even when `Content-Length` is absent.
+</Note>
+
+---
+
+## Polling for completion
+
+After creating a job, poll `GET /v1/jobs/{job_id}` and check the `status` field:
+
+```bash
+curl -s http://localhost/v1/jobs/a1b2c3d4 | jq .status
+```
+
+The pipeline moves through `"pending"` → `"processing"` → `"completed"` (or `"failed"`). Once the status is `"completed"`, the job's `summary` field is populated and you can retrieve events, run agents, and search across the video.
+
+See [Jobs API — list, get, delete, and health](/api/jobs/overview) for the full `JobRecord` field reference.

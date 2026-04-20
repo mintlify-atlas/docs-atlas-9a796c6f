@@ -1,0 +1,124 @@
+---
+title: "POST /v1/search/by-image — image-to-frame search"
+description: "Upload a reference image to find visually similar video frames across all indexed jobs using SigLIP image embeddings and cosine similarity."
+---
+
+The `POST /v1/search/by-image` endpoint lets you find video frames that look like a reference image you upload. You send a JPEG or PNG as multipart form data, and Overwatch encodes it with the SigLIP image encoder (`google/siglip-base-patch16-224`) and searches the frame embedding collection for the nearest neighbours by cosine distance. No labels, training data, or video metadata are required — the model performs zero-shot visual matching out of the box.
+
+<Note>
+  Image search requires `FRAME_SEARCH_ENABLED=true` (the default). If the frame indexer is not initialised, the endpoint returns `503 Service Unavailable`. Check status with `GET /v1/health`.
+</Note>
+
+<Note>
+  SigLIP performs zero-shot visual matching — you do not need to label frames or train a custom model. Any reference image you upload is compared directly against all indexed frame embeddings.
+</Note>
+
+---
+
+## POST /v1/search/by-image
+
+### Request
+
+Send a `multipart/form-data` request with the image file as the `image` field. Use the `limit` and `job_ids` query parameters to control result scope.
+
+**Form fields**
+
+<ParamField body="image" type="file" required>
+  The reference image to search with. Supported formats: JPEG, PNG, and any format readable by Pillow. The file must not be empty.
+</ParamField>
+
+**Query parameters**
+
+<ParamField query="limit" type="number" default="10">
+  Maximum number of frames to return. Must be between `1` and `50`.
+</ParamField>
+
+<ParamField query="job_ids" type="string">
+  Comma-separated list of job IDs to restrict the search. Omit to search across all indexed jobs.
+</ParamField>
+
+### Example request
+
+```bash
+curl -s -X POST "http://localhost/v1/search/by-image?limit=10" \
+  -F "image=@reference-frame.jpg"
+```
+
+To restrict to specific jobs:
+
+```bash
+curl -s -X POST "http://localhost/v1/search/by-image?job_ids=abc123,def456&limit=5" \
+  -F "image=@reference-frame.jpg"
+```
+
+### Response
+
+The response follows the same `SearchResponse` shape as `POST /v1/search`. All results have `agent_type: "frame_embed"` and `content_type: "frame"`.
+
+<ResponseField name="query" type="string" required>
+  A label derived from the uploaded filename, in the form `"[image: filename.jpg]"`.
+</ResponseField>
+
+<ResponseField name="answer" type="string | null">
+  Always `null` for image search — answer synthesis is not available for this endpoint.
+</ResponseField>
+
+<ResponseField name="results" type="SearchResult[]" required>
+  Ranked list of visually similar frames.
+
+  <Expandable title="SearchResult properties">
+    <ResponseField name="text" type="string" required>
+      Human-readable timestamp label in the form `"Video frame at M:SS — filename.mp4"`.
+    </ResponseField>
+
+    <ResponseField name="score" type="number" required>
+      Similarity score computed as `1.0 - cosine_distance`. Higher values indicate closer visual similarity. Scores range from `0.0` to `1.0`.
+    </ResponseField>
+
+    <ResponseField name="source" type="object" required>
+      Citation for the matched frame.
+
+      <Expandable title="SearchSource properties">
+        <ResponseField name="job_id" type="string" required>
+          ID of the job that produced this frame.
+        </ResponseField>
+
+        <ResponseField name="source_path" type="string" required>
+          Absolute server-side path to the video file.
+        </ResponseField>
+
+        <ResponseField name="video_filename" type="string" required>
+          Filename of the source video.
+        </ResponseField>
+
+        <ResponseField name="chunk_index" type="number | null">
+          Frame index within the job's extracted frame sequence.
+        </ResponseField>
+
+        <ResponseField name="start_pts_ms" type="number | null">
+          Frame timestamp in milliseconds from the start of the video.
+        </ResponseField>
+
+        <ResponseField name="end_pts_ms" type="number | null">
+          Always `null` for frame results.
+        </ResponseField>
+
+        <ResponseField name="agent_type" type="string" required>
+          Always `"frame_embed"` for image search results.
+        </ResponseField>
+
+        <ResponseField name="content_type" type="string" required>
+          Always `"frame"` for image search results.
+        </ResponseField>
+
+        <ResponseField name="severity" type="string | null">
+          Always `null` for frame results.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="total_found" type="number" required>
+  Total number of frames returned before the `limit` was applied.
+</ResponseField>

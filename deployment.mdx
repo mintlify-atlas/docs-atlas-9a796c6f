@@ -1,0 +1,175 @@
+---
+title: "Deploy Overwatch with Docker Compose and GPU vLLM"
+description: "Configure the Docker Compose stack, set environment variables, mount data volumes, and optionally enable local GPU-accelerated vLLM for on-premises inference."
+---
+
+Overwatch ships as a Docker Compose stack with two required services — `overwatch-api` and `overwatch-ui` — and an optional `vllm-server` service for local GPU inference. This page covers how to configure and run the stack in production.
+
+<Warning>
+  You must set `VLLM_BASE_URL` before starting the stack. Without it, Overwatch starts successfully but all LLM analysis passes are skipped and jobs produce no summaries or agent output.
+</Warning>
+
+## Stack overview
+
+| Service | Image | Port | Description |
+|---|---|---|---|
+| `overwatch-api` | Built from `Dockerfile` | 8080 (internal) | FastAPI backend, worker, and ingest watcher |
+| `overwatch-ui` | Built from `frontend/Dockerfile` | 80 (host) | React + Vite frontend served by nginx; proxies API requests |
+| `vllm-server` | `dwani/vllm-gemma4-audio` | 10802 (host) | Optional local GPU vLLM server (profile: `local-vllm`) |
+
+The UI container waits for `overwatch-api` to pass its health check before starting, so the stack comes up in the correct order automatically.
+
+## Deploy the stack
+
+<Steps>
+  <Step title="Create a .env file">
+    Create a `.env` file in the project root. Overwatch reads it automatically via `pydantic-settings`.
+
+    ```bash
+    # Required
+    VLLM_BASE_URL=https://your-vllm-host.example/v1
+
+    # Optional
+    VLLM_API_KEY=your-bearer-token
+    VLLM_MODEL=gemma4
+    ```
+
+    Do not commit this file. Add `.env` to your `.gitignore`.
+  </Step>
+
+  <Step title="Create the data directories">
+    The API expects these directories to exist on the host before the first run:
+
+    ```bash
+    mkdir -p data/ingest data/overwatch
+    ```
+  </Step>
+
+  <Step title="Build and start the stack">
+    ```bash
+    docker compose up --build
+    ```
+
+    To run in the background:
+
+    ```bash
+    docker compose up --build -d
+    ```
+  </Step>
+
+  <Step title="Verify the API is healthy">
+    ```bash
+    curl -s http://localhost/v1/health
+    ```
+
+    The response includes the service status and whether search and frame search are enabled. On first startup, allow up to 5 minutes for the SigLIP model to download.
+
+    <Note>
+      The `overwatch-api` health check has a `start_period` of 300 seconds to accommodate the first-run download of `google/siglip-base-patch16-224` (~400 MB from HuggingFace Hub). The `hf-cache` named volume caches the model weights so subsequent restarts are fast.
+    </Note>
+  </Step>
+
+  <Step title="Open the web UI">
+    Open **http://localhost/** in your browser. The OpenAPI docs are available at **http://localhost/docs**.
+  </Step>
+</Steps>
+
+## Environment variables
+
+Set variables in your `.env` file or pass them directly to `docker compose up` as shell exports. The table below lists the variables exposed in `compose.yml`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `VLLM_BASE_URL` | _(empty)_ | **Required.** OpenAI-compatible endpoint prefix (e.g. `https://host/v1`) |
+| `VLLM_MODEL` | `gemma4` | Model ID passed to the chat completions API |
+| `VLLM_API_KEY` | _(unset)_ | Bearer token for the LLM endpoint |
+| `VLLM_MULTIMODAL_ENABLED` | `true` | Send MP4 clips to the model |
+| `VLLM_MAX_CHUNKS_PER_JOB` | `4` | Chunks analysed per job (cost cap) |
+| `VLLM_CHAT_TIMEOUT_SEC` | `120` | Timeout for each LLM call |
+| `VLLM_CHUNK_TIMEOUT_SEC` | `600` | Timeout per video chunk |
+| `MAX_UPLOAD_BYTES` | `536870912` | Upload cap (512 MiB) |
+| `API_RATE_LIMIT_PER_MINUTE` | `0` | Per-IP rate limit (0 = disabled) |
+| `AGENT_RUN_STALE_SEC` | `900` | Seconds before a stuck agent run is marked failed |
+
+<Tip>
+  Set `VLLM_BASE_URL=` (empty string) to disable all LLM calls and run Overwatch as a pure ingest and search service. Frame search and SigLIP analysis still work without an LLM endpoint.
+</Tip>
+
+## Volume mounts
+
+The `overwatch-api` service mounts three volumes:
+
+| Mount | Description |
+|---|---|
+| `./data/ingest:/data/ingest` | Watched directory for incoming video files. Drop `.mp4`, `.mkv`, or `.mov` files here. |
+| `./data/overwatch:/data/overwatch` | Persistent storage for the SQLite database, ChromaDB index, and application state. |
+| `hf-cache:/root/.cache/huggingface` | Named volume that caches HuggingFace model weights (SigLIP ~400 MB, bge-small ~130 MB) across rebuilds. |
+
+To inspect where the `hf-cache` volume is stored on the host:
+
+```bash
+docker volume inspect overwatch_hf-cache
+```
+
+## Local GPU vLLM (optional)
+
+If you have an NVIDIA GPU and want to run inference locally instead of connecting to a hosted endpoint, use the `local-vllm` profile. This starts the `vllm-server` service alongside the rest of the stack.
+
+<Steps>
+  <Step title="Set your HuggingFace token">
+    The `vllm-server` service pulls `google/gemma-4-E4B-it` from HuggingFace. You need a token with access to the model.
+
+    ```bash
+    export HF_TOKEN=your-huggingface-token
+    ```
+  </Step>
+
+  <Step title="Start the stack with the local-vllm profile">
+    ```bash
+    docker compose --profile local-vllm up --build
+    ```
+
+    The `vllm-server` container listens on port 10802 and is named `gemma4-vllm-server-1`.
+  </Step>
+
+  <Step title="Point the API at the local vLLM server">
+    In your `.env` file, set `VLLM_BASE_URL` to the internal service name:
+
+    ```bash
+    VLLM_BASE_URL=http://vllm-server:10802/v1
+    VLLM_MODEL=gemma4
+    ```
+
+    The `overwatch-api` container resolves `vllm-server` via Docker's internal DNS.
+  </Step>
+</Steps>
+
+<Note>
+  The `vllm-server` service requires one NVIDIA GPU with sufficient VRAM for `google/gemma-4-E4B-it`. The container is configured with `--gpu-memory-utilization 0.85` and a maximum context length of 8192 tokens. Ensure the NVIDIA Container Toolkit is installed on the host.
+</Note>
+
+## Health check details
+
+The `overwatch-api` health check configuration in `compose.yml`:
+
+```yaml
+healthcheck:
+  test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health"]
+  interval: 15s
+  timeout: 5s
+  retries: 12
+  start_period: 300s
+```
+
+The `overwatch-ui` service uses `depends_on` with `condition: service_healthy`, so it only starts after the API passes its health check. The 300-second `start_period` covers the first-run SigLIP model download without triggering false health check failures.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Configuration reference" icon="gear" href="/configuration/environment">
+    All 50+ environment variables with defaults and descriptions.
+  </Card>
+  <Card title="SigLIP visual intelligence" icon="eye" href="/siglip/overview">
+    Visual alerting, scene detection, occupancy scoring, and anomaly detection.
+  </Card>
+</CardGroup>

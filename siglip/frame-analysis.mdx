@@ -1,0 +1,280 @@
+---
+title: "Frame analysis: scene changes, occupancy, keyframes"
+description: "Use SigLIP frame embeddings to detect scene cuts, score crowd density, pick diverse storyboard keyframes, and surface visually anomalous frames per job."
+---
+
+Beyond zero-shot alerting, Overwatch runs four additional analysis passes over every job's SigLIP frame embeddings: scene change detection, occupancy density scoring, visual diversity keyframe selection, and baseline anomaly detection. All four use the same pre-computed frame vectors — no extra embedding cost — and results are available through dedicated API endpoints.
+
+<Tabs>
+  <Tab title="Scene changes">
+
+## Scene change detection
+
+Overwatch detects hard cuts by measuring how much consecutive frame embeddings differ from each other. A large cosine distance between two adjacent frames signals a scene transition.
+
+**How it works:**
+
+For each pair of consecutive frames `(eᵢ, eᵢ₊₁)`, both L2-normalized, Overwatch computes:
+
+```
+distance = 1 − dot(eᵢ, eᵢ₊₁)
+```
+
+When `distance ≥ SCENE_CHANGE_THRESHOLD` (default `0.25`), the frame at position `i+1` is recorded as a scene cut. Results are stored as a single `scene_changes` event per job — one list of detected cuts, each with a timestamp and the measured distance.
+
+**Configuration:**
+
+| Variable | Default | Description |
+|---|---|---|
+| `SCENE_CHANGE_THRESHOLD` | `0.25` | Cosine distance threshold above which a cut is flagged |
+| `SCENE_CHANGE_ENABLED` | `true` | Set `false` to skip this analysis pass |
+
+**Retrieve scene changes:**
+
+```bash
+curl http://localhost/v1/jobs/{job_id}/scene-changes
+```
+
+**Response:**
+
+```json
+{
+  "job_id": "abc123",
+  "changes": [
+    {
+      "pts_ms": 8000,
+      "frame_index": 8,
+      "distance": 0.3142,
+      "ts_label": "0:08"
+    },
+    {
+      "pts_ms": 31000,
+      "frame_index": 31,
+      "distance": 0.2891,
+      "ts_label": "0:31"
+    }
+  ],
+  "count": 2
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `changes[].pts_ms` | integer | Timestamp of the cut frame in milliseconds |
+| `changes[].frame_index` | integer | Zero-based position of the cut frame |
+| `changes[].distance` | number | Cosine distance between this frame and the previous one |
+| `changes[].ts_label` | string | Human-readable timestamp (`M:SS`) |
+
+  </Tab>
+  <Tab title="Occupancy">
+
+## Occupancy density scoring
+
+Overwatch scores every frame on a continuous scale from empty (0.0) to crowded (1.0) using two anchor probe embeddings. No training data, bounding boxes, or person detectors are required.
+
+**How it works:**
+
+At startup, two probe text embeddings are pre-computed:
+
+- `"an empty area with no people visible"` → `e_empty`
+- `"a crowded area with many people"` → `e_crowd`
+
+For each frame embedding `f`, the occupancy score is:
+
+```
+occupancy_score = clip((sim(f, e_crowd) − sim(f, e_empty) + 1) / 2, 0, 1)
+```
+
+A score of `0.0` means the frame is highly similar to the empty probe; `1.0` means it closely resembles the crowded probe. The full per-frame timeline is stored as a `frame_occupancy` event and visualized as a colour-coded bar chart in the web UI.
+
+**Configuration:**
+
+| Variable | Default | Description |
+|---|---|---|
+| `OCCUPANCY_SCORING_ENABLED` | `true` | Set `false` to skip occupancy scoring |
+
+**Retrieve the occupancy timeline:**
+
+```bash
+curl http://localhost/v1/jobs/{job_id}/occupancy
+```
+
+**Response:**
+
+```json
+{
+  "job_id": "abc123",
+  "timeline": [
+    {
+      "pts_ms": 0,
+      "occupancy_score": 0.12,
+      "ts_label": "0:00"
+    },
+    {
+      "pts_ms": 1000,
+      "occupancy_score": 0.67,
+      "ts_label": "0:01"
+    },
+    {
+      "pts_ms": 2000,
+      "occupancy_score": 0.81,
+      "ts_label": "0:02"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `timeline[].pts_ms` | integer | Frame timestamp in milliseconds |
+| `timeline[].occupancy_score` | number | Density score from 0.0 (empty) to 1.0 (crowded) |
+| `timeline[].ts_label` | string | Human-readable timestamp (`M:SS`) |
+
+  </Tab>
+  <Tab title="Keyframes">
+
+## Visual diversity keyframes
+
+Overwatch selects a small set of representative frames that together cover the visual breadth of the recording. Rather than sampling at fixed intervals, it uses greedy farthest-point sampling in the SigLIP embedding space.
+
+**How it works:**
+
+<Steps>
+  <Step title="Compute the global mean">
+    Average all frame embeddings and L2-normalize the result to get the job's visual centroid.
+  </Step>
+  <Step title="Seed with the most representative frame">
+    Select the frame with the highest cosine similarity to the global mean — the frame that best represents the typical look of the video.
+  </Step>
+  <Step title="Greedily add the most diverse frame">
+    For each remaining slot, select the frame with the lowest maximum cosine similarity to any already-selected frame. This ensures each new keyframe is as visually different as possible from all previous selections.
+  </Step>
+  <Step title="Store as frame_keyframes event">
+    The selected frame timestamps and similarity metadata are stored as a single `frame_keyframes` event per job.
+  </Step>
+</Steps>
+
+**Configuration:**
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `FRAME_KEYFRAME_COUNT` | `8` | 2–30 | Number of diverse keyframes to select per job |
+
+**Retrieve keyframes:**
+
+```bash
+curl http://localhost/v1/jobs/{job_id}/keyframes
+```
+
+**Response:**
+
+```json
+{
+  "job_id": "abc123",
+  "keyframes": [
+    {
+      "pts_ms": 3000,
+      "frame_index": 3,
+      "ts_label": "0:03",
+      "sim_to_mean": 0.9241
+    },
+    {
+      "pts_ms": 17000,
+      "frame_index": 17,
+      "ts_label": "0:17",
+      "sim_to_mean": 0.6103
+    },
+    {
+      "pts_ms": 44000,
+      "frame_index": 44,
+      "ts_label": "0:44",
+      "sim_to_mean": 0.4872
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `keyframes[].pts_ms` | integer | Frame timestamp in milliseconds |
+| `keyframes[].frame_index` | integer | Zero-based frame position |
+| `keyframes[].ts_label` | string | Human-readable timestamp (`M:SS`) |
+| `keyframes[].sim_to_mean` | number | Cosine similarity to the job's visual mean |
+
+<Note>
+Keyframes provide timestamps only — no thumbnail images are stored, because the SigLIP pipeline never persists pixel data. Use `pts_ms` to seek to the relevant moment in the original video file.
+</Note>
+
+  </Tab>
+  <Tab title="Anomalies">
+
+## Baseline anomaly detection
+
+Overwatch flags frames that are visually unlike the bulk of the recording. These outliers often correspond to events the LLM analysis may have missed: a brief intrusion, an unexpected object, or an unusual lighting condition.
+
+**How it works:**
+
+The per-job centroid is the L2-normalized mean of all frame embeddings. For each frame, Overwatch computes:
+
+```
+anomaly_score = 1 − cosine_similarity(frame_embedding, centroid)
+```
+
+Frames where `anomaly_score ≥ ANOMALY_THRESHOLD` (default `0.30`) are recorded in a `frame_anomalies` event, sorted by score descending so the most unusual frames appear first. At least four frames are required before anomaly detection runs.
+
+**Configuration:**
+
+| Variable | Default | Description |
+|---|---|---|
+| `ANOMALY_THRESHOLD` | `0.30` | Cosine distance from job centroid to flag a frame |
+| `ANOMALY_DETECTION_ENABLED` | `true` | Set `false` to skip anomaly detection |
+
+**Retrieve anomalies:**
+
+```bash
+curl http://localhost/v1/jobs/{job_id}/anomalies
+```
+
+**Response:**
+
+```json
+{
+  "job_id": "abc123",
+  "count": 2,
+  "anomalies": [
+    {
+      "pts_ms": 52000,
+      "frame_index": 52,
+      "anomaly_score": 0.4123,
+      "ts_label": "0:52"
+    },
+    {
+      "pts_ms": 19000,
+      "frame_index": 19,
+      "anomaly_score": 0.3387,
+      "ts_label": "0:19"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `anomalies[].pts_ms` | integer | Frame timestamp in milliseconds |
+| `anomalies[].frame_index` | integer | Zero-based frame position |
+| `anomalies[].anomaly_score` | number | Cosine distance from the job centroid |
+| `anomalies[].ts_label` | string | Human-readable timestamp (`M:SS`) |
+
+  </Tab>
+</Tabs>
+
+## All frame analysis endpoints
+
+| Endpoint | Event type | Description |
+|---|---|---|
+| `GET /v1/jobs/{job_id}/scene-changes` | `scene_changes` | Detected scene cuts with cosine distance |
+| `GET /v1/jobs/{job_id}/occupancy` | `frame_occupancy` | Per-frame crowd density timeline |
+| `GET /v1/jobs/{job_id}/keyframes` | `frame_keyframes` | Diverse representative frame timestamps |
+| `GET /v1/jobs/{job_id}/anomalies` | `frame_anomalies` | Frames far from the job's visual centroid |
+
+All four endpoints return an empty result (empty list or zero count) if the SigLIP frame indexer has not yet completed for the job. Frame indexing runs as a fire-and-forget background task after the job reaches `completed` status, so there may be a short delay between job completion and the availability of frame analysis results.

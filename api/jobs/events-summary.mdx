@@ -1,0 +1,234 @@
+---
+title: "Job events and summary API endpoints"
+description: "Retrieve the aggregated job summary after analysis completes, and page through the raw event log using cursor-based pagination with after_id."
+---
+
+Every step of the Overwatch pipeline — chunk observations, security detections, agent outputs, and frame-level signals — is written to a job's event log. The summary endpoint rolls all chunk analyses into a single structured document once a job reaches `"completed"`. The events endpoint gives you direct access to the raw log with lightweight cursor-based pagination.
+
+---
+
+## GET /v1/jobs/{job_id}/summary
+
+Return the aggregated `JobSummaryPayload` built from all chunk analyses for this job. The summary is the primary input for all job-level agents.
+
+```bash
+curl -s http://localhost/v1/jobs/a1b2c3d4/summary
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The unique job identifier.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "schema_version": "1",
+  "source_path": "/data/ingest/warehouse-1.mp4",
+  "duration_sec": 120.5,
+  "planned_chunk_count": 4,
+  "analysed_chunk_count": 4,
+  "chunk_analyses": [
+    {
+      "chunk_index": 0,
+      "start_pts_ms": 0,
+      "end_pts_ms": 30000,
+      "start_frame": 0,
+      "end_frame": 899,
+      "scene_summary": "Forklift moving pallets along the eastern aisle.",
+      "main_events": [],
+      "security": [],
+      "logistics": [],
+      "attendance": { "approx_people_visible": 2, "entries": 1, "exits": 0 }
+    }
+  ]
+}
+```
+
+<ResponseField name="schema_version" type="string" required>
+  Always `"1"` in the current release.
+</ResponseField>
+
+<ResponseField name="source_path" type="string" required>
+  Absolute path to the source video file (container path in Docker).
+</ResponseField>
+
+<ResponseField name="duration_sec" type="number">
+  Total video duration in seconds as reported by ffprobe. `null` if probing failed.
+</ResponseField>
+
+<ResponseField name="planned_chunk_count" type="number" required>
+  Number of chunks the planner created for this job.
+</ResponseField>
+
+<ResponseField name="analysed_chunk_count" type="number" required>
+  Number of chunks that completed all LLM analysis passes successfully.
+</ResponseField>
+
+<ResponseField name="chunk_analyses" type="array" required>
+  Ordered array of per-chunk analysis results. Each item is a `ChunkAnalysisMerged` object.
+
+  <Expandable title="ChunkAnalysisMerged fields">
+    <ResponseField name="chunk_index" type="number" required>
+      Zero-based chunk index.
+    </ResponseField>
+    <ResponseField name="start_pts_ms" type="number" required>
+      Chunk start time in milliseconds (presentation timestamp).
+    </ResponseField>
+    <ResponseField name="end_pts_ms" type="number" required>
+      Chunk end time in milliseconds.
+    </ResponseField>
+    <ResponseField name="start_frame" type="number" required>
+      First frame number in this chunk.
+    </ResponseField>
+    <ResponseField name="end_frame" type="number" required>
+      Last frame number in this chunk.
+    </ResponseField>
+    <ResponseField name="scene_summary" type="string">
+      Narrative description of what happened in this chunk from the observation pass.
+    </ResponseField>
+    <ResponseField name="main_events" type="array">
+      Structured main events extracted by the specialist text pass. Each item has `title`, `detail`, and optional `confidence` (0–1).
+    </ResponseField>
+    <ResponseField name="security" type="array">
+      Security issues detected. Each item has `category`, `description`, `severity` (`low`, `medium`, `high`, `info`, `unknown`), and optional `confidence`.
+    </ResponseField>
+    <ResponseField name="logistics" type="array">
+      Logistics observations. Each item has `label`, `description`, and `action` (`appeared`, `moved`, `removed`, `unknown`).
+    </ResponseField>
+    <ResponseField name="attendance" type="object">
+      Attendance counts for the chunk — no identity data. Contains `approx_people_visible`, `entries`, `exits`, and optional `notes`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+**Error responses**
+
+| Status | Reason |
+|--------|--------|
+| `404` | Job not found, job is still running, job failed before analysis, or job predates summary storage |
+
+---
+
+## GET /v1/jobs/{job_id}/events
+
+Return a paginated list of all events emitted during job processing. Use `after_id` to walk forward through the log without re-fetching earlier entries.
+
+```bash
+curl -s "http://localhost/v1/jobs/a1b2c3d4/events?limit=50&after_id=0"
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The unique job identifier.
+</ParamField>
+
+**Query parameters**
+
+<ParamField query="after_id" type="number" default="0">
+  Cursor for pagination. Returns only events with `id > after_id`. Pass the `next_after_id` from the previous response to fetch the next page. Defaults to `0` (start from the beginning).
+</ParamField>
+
+<ParamField query="limit" type="number" default="50">
+  Maximum number of events to return per page. Capped at `200`.
+</ParamField>
+
+<ParamField query="legacy" type="boolean" default="false">
+  Set to `true` to receive a flat array of all events for the job without pagination. This response can be very large for long-running jobs and should be avoided in production polling loops.
+</ParamField>
+
+### Default response (paginated)
+
+```json
+{
+  "items": [
+    {
+      "id": 42,
+      "job_id": "a1b2c3d4",
+      "observed_at": "2025-04-01T10:02:15Z",
+      "frame_index": 0,
+      "pts_ms": 0,
+      "agent": "pipeline",
+      "event_type": "chunk_analysis",
+      "severity": null,
+      "payload": {}
+    }
+  ],
+  "next_after_id": 42
+}
+```
+
+<ResponseField name="items" type="array" required>
+  Array of `EventRecord` objects for this page.
+</ResponseField>
+
+<ResponseField name="next_after_id" type="number">
+  Pass this value as `after_id` in your next request to retrieve the following page. `null` when there are no more events.
+</ResponseField>
+
+### Legacy response (flat array)
+
+When `legacy=true`, the response is a plain JSON array of `EventRecord` objects with no pagination wrapper.
+
+---
+
+## EventRecord model
+
+<ResponseField name="id" type="number" required>
+  Monotonically increasing integer identifier. Use this as the `after_id` cursor.
+</ResponseField>
+
+<ResponseField name="job_id" type="string" required>
+  The job this event belongs to.
+</ResponseField>
+
+<ResponseField name="observed_at" type="string" required>
+  ISO 8601 UTC timestamp of when the event was recorded.
+</ResponseField>
+
+<ResponseField name="frame_index" type="number">
+  Video frame number associated with the event, if applicable. `null` for job-level events.
+</ResponseField>
+
+<ResponseField name="pts_ms" type="number">
+  Presentation timestamp in milliseconds. `null` for events not tied to a specific frame.
+</ResponseField>
+
+<ResponseField name="agent" type="string" required>
+  The pipeline track that emitted this event. One of `"main_events"`, `"security"`, `"logistics"`, `"attendance"`, `"pipeline"`, or `"orchestrator"`.
+</ResponseField>
+
+<ResponseField name="event_type" type="string" required>
+  Machine-readable event type string, e.g. `"chunk_analysis"`, `"pipeline_probe"`, `"agent_synthesis"`, `"visual_alert"`.
+</ResponseField>
+
+<ResponseField name="severity" type="string">
+  Optional severity indicator (`"low"`, `"medium"`, `"high"`, `"error"`, etc.). `null` when not applicable.
+</ResponseField>
+
+<ResponseField name="payload" type="object" required>
+  Event-specific structured data. Shape varies by `event_type`.
+</ResponseField>
+
+---
+
+## Paginating through the event log
+
+To consume the full event log in pages, start with `after_id=0` and repeat until `next_after_id` is `null`:
+
+```bash
+# Page 1
+curl -s "http://localhost/v1/jobs/a1b2c3d4/events?limit=50&after_id=0"
+
+# Page 2 — use next_after_id from page 1
+curl -s "http://localhost/v1/jobs/a1b2c3d4/events?limit=50&after_id=42"
+```
+
+To **poll for new events** while a job is running, store the last `next_after_id` you received and repeat the request at an interval. When `next_after_id` is `null`, you have read all events emitted so far; poll again after a short delay.
+
+<Note>
+  `after_id` is **exclusive**: a response with `after_id=42` returns events with `id > 42`, so event 42 itself is not repeated.
+</Note>

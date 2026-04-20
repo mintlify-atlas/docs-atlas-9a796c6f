@@ -1,0 +1,117 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "Overwatch",
+  "projectDescription": "Agentic video analytics platform that analyzes surveillance and operations video using a multimodal LLM, hybrid RAG search, and SigLIP-ViT visual intelligence — deployable as a single Docker Compose stack.",
+  "theme": "luma",
+  "primaryColor": "#4F46E5",
+  "lightColor": "#EEF2FF",
+  "darkColor": "#1E1B4B",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "deployment"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/video-pipeline",
+              "concepts/agents",
+              "concepts/search"
+            ]
+          },
+          {
+            "group": "SigLIP Visual Intelligence",
+            "pages": [
+              "siglip/overview",
+              "siglip/visual-alerts",
+              "siglip/frame-analysis"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/environment",
+              "configuration/industry-pipelines"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Jobs",
+            "pages": [
+              "api/jobs/overview",
+              "api/jobs/create-upload",
+              "api/jobs/events-summary"
+            ]
+          },
+          {
+            "group": "Agents",
+            "pages": [
+              "api/agents/overview",
+              "api/agents/orchestration"
+            ]
+          },
+          {
+            "group": "Search",
+            "pages": [
+              "api/search/text-search",
+              "api/search/image-search",
+              "api/search/frame-analysis"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Multimodal video chunking with 4-pass LLM analysis (observe, main events, security/logistics, attendance)",
+    "Seven job-level AI agents (synthesis, risk review, incident brief, compliance brief, loss prevention, perimeter chain, privacy review)",
+    "11 pre-built industry pipelines (retail, logistics, healthcare, banking, and more)",
+    "Hybrid RAG search combining ChromaDB vector search, BM25 keyword search, and RRF fusion",
+    "SigLIP-ViT frame intelligence with zero-shot visual alerting, scene change detection, occupancy scoring, keyframe selection, and anomaly detection",
+    "Cross-modal search via natural language or uploaded image (text-to-frame and image-to-frame)",
+    "React + Vite web UI with job management, search panel, frame analysis dashboard",
+    "Docker Compose deployment with optional local GPU vLLM profile"
+  ],
+  "publicApiSurface": [
+    "GET /v1/health",
+    "GET /v1/jobs",
+    "POST /v1/jobs",
+    "POST /v1/jobs/upload",
+    "GET /v1/jobs/{job_id}",
+    "DELETE /v1/jobs/{job_id}",
+    "GET /v1/jobs/{job_id}/summary",
+    "GET /v1/jobs/{job_id}/events",
+    "POST /v1/jobs/{job_id}/agent-runs",
+    "POST /v1/jobs/{job_id}/agent-runs/orchestrate",
+    "POST /v1/jobs/{job_id}/agent-runs/orchestrate/industry",
+    "GET /v1/agent-runs/{run_id}",
+    "GET /v1/agent-orchestrations/{orch_id}",
+    "GET /v1/jobs/{job_id}/agents/synthesis",
+    "GET /v1/jobs/{job_id}/agents/risk-review",
+    "GET /v1/jobs/{job_id}/agents/incident-brief",
+    "GET /v1/jobs/{job_id}/agents/compliance-brief",
+    "GET /v1/jobs/{job_id}/agents/loss-prevention",
+    "GET /v1/jobs/{job_id}/agents/perimeter-chain",
+    "GET /v1/jobs/{job_id}/agents/privacy-review",
+    "POST /v1/search",
+    "POST /v1/search/by-image",
+    "GET /v1/search/index-status",
+    "GET /v1/jobs/{job_id}/visual-alerts",
+    "GET /v1/jobs/{job_id}/scene-changes",
+    "GET /v1/jobs/{job_id}/occupancy",
+    "GET /v1/jobs/{job_id}/keyframes",
+    "GET /v1/jobs/{job_id}/anomalies"
+  ]
+}

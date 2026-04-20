@@ -1,0 +1,153 @@
+---
+title: "Overwatch industry pipeline reference and guide"
+description: "Reference for all 11 built-in industry pipelines — curated, static agent sequences tuned for retail, logistics, healthcare, banking, and more verticals."
+---
+
+Industry pipelines are curated, static sequences of Overwatch's seven job-level agents, pre-ordered for a specific vertical. Instead of calling agents one by one or designing a custom sequence from scratch, you pick the pipeline that matches your deployment context and Overwatch runs all relevant agents in the right order with a single API call.
+
+## Why static graphs
+
+Each pipeline is a fixed list of agent kinds stored in source code (`industry_pipelines.py`). Overwatch uses static graphs — rather than dynamic LLM-routed graphs — because static graphs are:
+
+- **Predictable** — the same input always produces the same agent sequence.
+- **Versionable** — agent order is tracked in version control and changes are explicit.
+- **Auditable** — you can inspect exactly which agents ran and in what order from the orchestration record.
+- **Testable** — each pipeline can be evaluated with a fixed rubric before any LLM routing is introduced.
+
+Static pipelines are the recommended baseline for production deployments. You can layer dynamic routing on top once you have a working baseline.
+
+## Available agents
+
+Every pipeline is composed of some subset of the seven job-level agents:
+
+| Agent | Purpose |
+|---|---|
+| `synthesis` | Executive summary, key observations, security and logistics highlights, attendance summary, recommended actions |
+| `risk_review` | Overall risk level (low/medium/high), risk factors, operator notes, suggested mitigations |
+| `incident_brief` | Incident narrative, key moments, situational factors, follow-up checks |
+| `compliance_brief` | SOP alignment, observed practices, compliance gaps, verifications needed |
+| `loss_prevention` | LP narrative, behavioural observations, risk level, suggested actions |
+| `perimeter_chain` | Ordered boundary and access storyline, zone labels, follow-up checks |
+| `privacy_review` | Identity inference risks, sensitive descriptors, safe output guidance |
+
+## Pipeline definitions
+
+Each pipeline always starts with `synthesis`, which produces the executive summary that all downstream agents read from. The remaining agents are ordered to reflect each vertical's primary concerns.
+
+<AccordionGroup>
+  <Accordion title="general">
+    **Agent order:** synthesis → risk_review → incident_brief → compliance_brief → loss_prevention → perimeter_chain → privacy_review
+
+    A balanced baseline that covers all seven agents. Use this when no more specific vertical applies or when you want full coverage for evaluation.
+  </Accordion>
+
+  <Accordion title="retail_qsr">
+    **Agent order:** synthesis → loss_prevention → risk_review → incident_brief → privacy_review → compliance_brief → perimeter_chain
+
+    Loss prevention runs early to prioritize shrink narrative. Privacy review precedes compliance to flag any identity-sensitive observations before the compliance brief is written.
+  </Accordion>
+
+  <Accordion title="logistics_warehouse">
+    **Agent order:** synthesis → compliance_brief → perimeter_chain → risk_review → incident_brief → privacy_review → loss_prevention
+
+    Compliance and perimeter are elevated to reflect the importance of SOP adherence and access control in warehouse environments. Loss prevention runs last.
+  </Accordion>
+
+  <Accordion title="manufacturing">
+    **Agent order:** synthesis → compliance_brief → risk_review → incident_brief → perimeter_chain → privacy_review
+
+    Compliance leads after synthesis to surface SOP gaps and safety hazards first. Perimeter chain covers zone and access analysis. Loss prevention is omitted for this vertical.
+  </Accordion>
+
+  <Accordion title="commercial_real_estate">
+    **Agent order:** synthesis → perimeter_chain → risk_review → incident_brief → privacy_review → compliance_brief
+
+    Perimeter chain is promoted to second position given the centrality of access control and boundary monitoring in CRE deployments.
+  </Accordion>
+
+  <Accordion title="transportation_hubs">
+    **Agent order:** synthesis → risk_review → perimeter_chain → incident_brief → privacy_review → compliance_brief → loss_prevention
+
+    Risk review runs first after synthesis to triage high-severity signals quickly. Perimeter chain follows to capture access and flow events in terminal or hub environments.
+  </Accordion>
+
+  <Accordion title="critical_infrastructure">
+    **Agent order:** synthesis → perimeter_chain → risk_review → compliance_brief → incident_brief → privacy_review
+
+    Perimeter chain is the top priority after synthesis. Compliance precedes incident brief to ensure regulatory alignment is assessed before narrative construction.
+  </Accordion>
+
+  <Accordion title="banking_atm">
+    **Agent order:** synthesis → loss_prevention → risk_review → privacy_review → incident_brief → compliance_brief
+
+    Loss prevention and privacy review are elevated given the sensitivity of ATM and banking environments. Privacy runs before incident brief to filter sensitive descriptors from the narrative.
+  </Accordion>
+
+  <Accordion title="hospitality_venues">
+    **Agent order:** synthesis → loss_prevention → risk_review → incident_brief → privacy_review → compliance_brief → perimeter_chain
+
+    Loss prevention runs early for shrink and security concerns common in hospitality settings. Perimeter chain runs last as boundary monitoring is less central than guest-area analysis.
+  </Accordion>
+
+  <Accordion title="education_campus">
+    **Agent order:** synthesis → risk_review → perimeter_chain → incident_brief → privacy_review → compliance_brief
+
+    Risk review leads to triage safety concerns quickly. Perimeter chain covers access control and zone monitoring across campus buildings and grounds.
+  </Accordion>
+
+  <Accordion title="healthcare_facilities">
+    **Agent order:** synthesis → privacy_review → risk_review → compliance_brief → incident_brief → perimeter_chain
+
+    Privacy review runs immediately after synthesis given the regulatory sensitivity of healthcare environments. Compliance precedes incident brief to ensure HIPAA-adjacent concerns are surfaced before narrative construction.
+  </Accordion>
+</AccordionGroup>
+
+## Running an industry pipeline
+
+Use `POST /v1/jobs/{job_id}/agent-runs/orchestrate/industry` with the `industry` field set to the pipeline name. The job must be in `completed` status before you run agents.
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/{job_id}/agent-runs/orchestrate/industry \
+  -H "Content-Type: application/json" \
+  -d '{"industry": "logistics_warehouse"}'
+```
+
+The response is an `AgentOrchestrationOut` object you can poll:
+
+```json
+{
+  "id": "orch_abc123",
+  "job_id": "job_xyz789",
+  "status": "running",
+  "steps": ["synthesis", "compliance_brief", "perimeter_chain", "risk_review", "incident_brief", "privacy_review", "loss_prevention"],
+  "current_step": 0,
+  "industry_pack": "logistics_warehouse",
+  "created_at": "2024-01-15T10:30:00Z",
+  "updated_at": "2024-01-15T10:30:00Z"
+}
+```
+
+Poll `GET /v1/agent-runs/{run_id}` on each step ID, or poll the orchestration record directly to track progress.
+
+<Tip>
+  Set `"force": true` in the request body to bypass cached agent results and rerun every step against the LLM. By default, Overwatch returns cached results if an agent has already run for the job.
+</Tip>
+
+## Running a custom pipeline
+
+If none of the 11 industry pipelines fit your use case, you can define a custom ordered sequence using `POST /v1/jobs/{job_id}/agent-runs/orchestrate`. Pass any subset of the seven agents in the order you want them to run.
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/{job_id}/agent-runs/orchestrate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "steps": ["synthesis", "privacy_review", "risk_review"],
+    "force": false
+  }'
+```
+
+The `steps` array accepts between 1 and 24 agent kinds. Each step runs sequentially: when step *k* completes successfully, step *k+1* is enqueued automatically. If any step fails, the orchestration stops and is marked `failed`.
+
+<Note>
+  Custom pipelines are not assigned an `industry_pack` label in the orchestration record. Use the industry endpoint when you want the vertical context recorded for auditing.
+</Note>

@@ -1,0 +1,87 @@
+---
+title: "Overwatch environment variable reference guide"
+description: "Complete reference for all Overwatch environment variables, organized by category — LLM, storage, search, SigLIP analysis, and network settings."
+---
+
+Overwatch is configured entirely through environment variables. You can set them in a `.env` file (loaded automatically by pydantic-settings), in your shell, or in the `environment` block of `compose.yml`. All variables have sensible defaults — only `VLLM_BASE_URL` is required to enable LLM analysis.
+
+## LLM (vLLM) settings
+
+These variables control how Overwatch connects to and uses your OpenAI-compatible vLLM endpoint.
+
+<Warning>
+  `VLLM_BASE_URL` must be set to a non-empty value to enable all LLM-based analysis, agent runs, and industry pipelines. When left empty, Overwatch still ingests files and runs SigLIP frame analysis, but no LLM passes or text agents will execute.
+</Warning>
+
+| Variable | Default | Description |
+|---|---|---|
+| `VLLM_BASE_URL` | _(empty — disabled)_ | OpenAI-compatible API root, e.g. `https://your-vllm-host/v1`. The prefix before `/chat/completions`. |
+| `VLLM_MODEL` | `gemma4` | Model ID passed in the `model` field of every chat completions request. |
+| `VLLM_API_KEY` | _(unset)_ | Bearer token sent as `Authorization: Bearer <key>`. Leave unset if your endpoint does not require authentication. |
+| `VLLM_MAX_CHUNKS_PER_JOB` | `4` | Maximum number of video chunks analysed per job. Acts as a cost cap. Range: 0–64. |
+| `VLLM_MULTIMODAL_ENABLED` | `true` | When `true`, MP4 clip bytes are sent to the model for the observe pass. Set to `false` to run text-only specialist passes only. |
+| `VLLM_CHUNK_MAX_TOKENS` | `1024` | Max tokens for the multimodal observe pass response. Range: 64–8192. |
+| `VLLM_AGENT_MAX_TOKENS` | `2048` | Max tokens for text-only job-level agent responses (synthesis, risk_review, etc.). Range: 256–8192. |
+| `VLLM_CHAT_TIMEOUT_SEC` | `120.0` | Timeout in seconds for general chat completions calls. Minimum: 5. |
+| `VLLM_CHUNK_TIMEOUT_SEC` | `600.0` | Timeout in seconds for the multimodal chunk observe pass. Minimum: 30. |
+| `VLLM_AGENT_TIMEOUT_SEC` | `120.0` | Timeout in seconds for text-only agent calls. Minimum: 10. |
+
+## Storage and ingest
+
+These variables control where Overwatch stores its database and where it watches for new video files.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATA_DIR` | `./data/overwatch` | Root directory for the SQLite database, ChromaDB collections, and all persisted state. |
+| `INGEST_DIR` | `./data/ingest` | Directory polled for new video files. Drop files here for automatic ingestion. |
+| `INGEST_EXTENSIONS` | `.mp4,.mkv,.mov,.avi,.webm,.m4v` | Comma-separated list of file extensions that trigger auto-ingest. |
+| `MAX_UPLOAD_BYTES` | `536870912` | Maximum request body size for `POST /v1/jobs/upload` (default 512 MiB). Align with your nginx `client_max_body_size`. Range: 10 MiB–2 GiB. |
+
+## Text search (RAG)
+
+These variables control the hybrid RAG search engine that indexes chunk observations and agent outputs.
+
+<Note>
+  `SEARCH_ENABLED=true` requires the `chromadb`, `sentence-transformers`, and `rank-bm25` Python packages to be installed. These are included in the default `requirements.txt`. If you run a stripped-down installation without them, set `SEARCH_ENABLED=false` to prevent startup errors.
+</Note>
+
+| Variable | Default | Description |
+|---|---|---|
+| `SEARCH_ENABLED` | `true` | Enable hybrid RAG search over video analysis results. Set to `false` to disable if search packages are not installed. |
+| `SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Sentence-transformers model used to embed chunk observations and agent outputs into ChromaDB. |
+| `SEARCH_ANSWER_ENABLED` | `true` | Allow search queries with `synthesize_answer=true` to request an LLM-synthesized answer over top results. |
+| `SEARCH_BACKFILL_LIMIT` | `200` | Maximum number of existing completed jobs to back-fill into the search index on startup. Range: 0–5000. |
+
+## Frame search (SigLIP)
+
+These variables control frame-level embedding and cross-modal text-to-frame search.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FRAME_SEARCH_ENABLED` | `true` | Enable cross-modal text-to-frame and image-to-frame search using SigLIP-ViT embeddings. Requires `SEARCH_ENABLED=true`. |
+| `FRAME_EMBED_MODEL` | `google/siglip-base-patch16-224` | HuggingFace model ID for SigLIP frame embeddings (~400 MB, downloaded on first start). |
+| `FRAME_SAMPLE_FPS` | `1.0` | Frames per second to sample from each video for embedding and analysis. Range: 0.1–5.0. |
+| `FRAME_MAX_FRAMES_PER_JOB` | `500` | Maximum number of frames to embed and analyse per job. Range: 10–5000. |
+
+## SigLIP analysis
+
+These variables configure the six visual intelligence features that run over SigLIP frame embeddings. All six features reuse the same embeddings computed during frame indexing — no additional pixel data is stored.
+
+| Variable | Default | Description |
+|---|---|---|
+| `VISUAL_ALERT_ENABLED` | `true` | Run configurable zero-shot text prompts against every frame and emit `visual_alert` events for matches above threshold. |
+| `VISUAL_ALERT_PROMPTS` | `person lying on the ground, fire or smoke visible, person climbing over a fence or barrier, crowd blocking an emergency exit, forklift operating near a pedestrian, unattended bag or package near a doorway` | Comma-separated list of zero-shot alert prompts matched against every frame via SigLIP cosine similarity. |
+| `VISUAL_ALERT_THRESHOLD` | `0.20` | Minimum SigLIP cosine similarity score for a frame to trigger a visual alert. Lower values increase sensitivity. Range: 0.05–0.95. |
+| `SCENE_CHANGE_ENABLED` | `true` | Detect scene cuts by measuring cosine distance between consecutive frame embeddings. |
+| `SCENE_CHANGE_THRESHOLD` | `0.25` | Cosine distance threshold above which a transition between consecutive frames is flagged as a scene change. Range: 0.05–0.95. |
+| `OCCUPANCY_SCORING_ENABLED` | `true` | Score every frame on an empty-to-crowded axis using SigLIP probe embeddings. Results appear in the per-job `/occupancy` endpoint. |
+| `FRAME_KEYFRAME_COUNT` | `8` | Number of visually diverse representative keyframes to select per job using greedy farthest-point sampling. Range: 2–30. |
+| `ANOMALY_DETECTION_ENABLED` | `true` | Flag frames whose embedding is far from the per-job visual centroid as anomalous. |
+| `ANOMALY_THRESHOLD` | `0.30` | Cosine distance from the job centroid above which a frame is flagged as anomalous. Range: 0.05–0.95. |
+
+## Network
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_RATE_LIMIT_PER_MINUTE` | `0` | Per-client request cap identified by IP or `X-Forwarded-For`. Set to `0` to disable rate limiting entirely. Range: 0–10000. |
+| `CORS_ORIGINS` | `http://localhost:5173, http://127.0.0.1:5173, http://localhost, http://127.0.0.1, http://localhost:3000, http://127.0.0.1:3000` | Comma-separated list of browser origins allowed by the CORS middleware. Add your production domain here when deploying publicly. |

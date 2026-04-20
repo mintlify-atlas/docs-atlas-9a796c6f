@@ -1,0 +1,77 @@
+---
+title: "Overwatch: AI-powered agentic video analytics"
+description: "Overwatch analyzes surveillance and operations video using a multimodal LLM, hybrid RAG search, and SigLIP-ViT frame intelligence in a Docker Compose stack."
+---
+
+Overwatch is an autonomous video analytics pipeline that turns raw surveillance and operations footage into structured intelligence. Drop a video file into the ingest folder — or upload it via API — and Overwatch chunks it, runs four LLM analysis passes per chunk, indexes everything into a hybrid search engine, and runs up to seven specialized AI agents to produce executive summaries, risk assessments, incident briefs, compliance reports, and more.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get Overwatch running locally or via Docker Compose in minutes
+  </Card>
+  <Card title="Deployment" icon="server" href="/deployment">
+    Deploy with Docker Compose, configure volumes, and set up GPU vLLM
+  </Card>
+  <Card title="Video Pipeline" icon="film" href="/concepts/video-pipeline">
+    Understand how videos are chunked and analyzed with multimodal LLM passes
+  </Card>
+  <Card title="AI Agents" icon="robot" href="/concepts/agents">
+    Explore the seven job-level agents and 11 industry pipelines
+  </Card>
+  <Card title="Hybrid Search" icon="magnifying-glass" href="/concepts/search">
+    Query across all videos using vector search, BM25, and RRF fusion
+  </Card>
+  <Card title="SigLIP Intelligence" icon="eye" href="/siglip/overview">
+    Visual alerting, scene detection, occupancy scoring, and anomaly detection
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/jobs/overview">
+    Full REST API reference for jobs, agents, and search
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration/environment">
+    All environment variables and tuning options
+  </Card>
+</CardGroup>
+
+## What Overwatch does
+
+Overwatch connects to any OpenAI-compatible vLLM endpoint (tested with Gemma 4) and processes video through a multi-stage pipeline:
+
+<Steps>
+  <Step title="Ingest">
+    Drop `.mp4`, `.mkv`, `.mov`, or other supported files into the ingest directory. Overwatch auto-detects new files, or you can submit jobs directly via the REST API or web UI.
+  </Step>
+  <Step title="Chunk and analyze">
+    Each video is divided into time-bounded chunks. Four LLM passes run per chunk: scene observation, main event extraction, security and logistics analysis, and attendance counting.
+  </Step>
+  <Step title="Run agents">
+    After analysis, trigger any of seven job-level agents — or run a full industry pipeline (retail, logistics, healthcare, and more) with a single API call.
+  </Step>
+  <Step title="Search and explore">
+    Query across all videos and agent outputs with natural language or an uploaded reference image. The hybrid RAG engine fuses vector search, BM25, and SigLIP frame embeddings.
+  </Step>
+</Steps>
+
+## Key capabilities
+
+| Capability | Description |
+|---|---|
+| **Multimodal chunk analysis** | 4 LLM passes per chunk: observe, main events, security/logistics, attendance |
+| **7 AI agents** | synthesis, risk_review, incident_brief, compliance_brief, loss_prevention, perimeter_chain, privacy_review |
+| **11 industry pipelines** | Curated agent sequences for retail, logistics, healthcare, banking, and more |
+| **Hybrid RAG search** | ChromaDB vector + BM25 keyword + SigLIP frame, fused via RRF |
+| **SigLIP visual intelligence** | Zero-shot alerting, scene changes, occupancy, keyframes, anomaly detection |
+| **Cross-modal search** | Text-to-frame and image-to-frame search without any labels or training |
+| **Web UI** | React + Vite frontend with upload, job detail, search, and frame analysis panels |
+| **Docker Compose** | Single-command deployment; optional local GPU vLLM profile |
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| API | Python / FastAPI / aiosqlite |
+| LLM | Any OpenAI-compatible vLLM endpoint (tested: Gemma 4 E4B-it) |
+| Text search | ChromaDB + bge-small-en-v1.5 + rank-bm25 (RRF) |
+| Frame AI | SigLIP-ViT (`google/siglip-base-patch16-224`) via HuggingFace Transformers |
+| Video | ffmpeg (chunking, frame extraction) |
+| Frontend | React + Vite + nginx |
+| Deployment | Docker Compose (optional local GPU vLLM profile) |

@@ -1,80 +1,162 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Quickstart: run Overwatch locally or with Docker"
+description: "Install Overwatch, configure your LLM endpoint, submit your first video job, and verify the service is running — locally or with Docker Compose."
 ---
 
-## Get started in three steps
+This page walks you through two ways to run Overwatch: directly on your machine with a Python virtual environment, and with Docker Compose. Both paths end at the same place — a running API, a web UI, and your first submitted job.
 
-Get your documentation site running locally and make your first customization.
+<Warning>
+  `VLLM_BASE_URL` is required. Overwatch will start without it, but all LLM-powered analysis will be skipped. Set it to the base URL of any OpenAI-compatible endpoint before submitting jobs.
+</Warning>
 
-### Step 1: Set up your local environment
+<Tabs>
+  <Tab title="Local (no Docker)">
+    <Steps>
+      <Step title="Create a virtual environment">
+        ```bash
+        python3 -m venv .venv && source .venv/bin/activate
+        ```
+      </Step>
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+      <Step title="Install dependencies">
+        ```bash
+        pip install -r requirements.txt
+        ```
+      </Step>
 
-### Step 2: Deploy your changes
+      <Step title="Set environment variables">
+        Export the minimum required variables. Replace the URL and model name with your endpoint details.
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+        ```bash
+        export DATA_DIR=./data/overwatch
+        export INGEST_DIR=./data/ingest
+        export VLLM_BASE_URL=https://your-vllm-host.example/v1
+        export VLLM_MODEL=gemma4
+        # export VLLM_API_KEY=...   # if required
+        ```
+      </Step>
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+      <Step title="Start the API">
+        ```bash
+        PYTHONPATH=src uvicorn overwatch.main:app --reload --port 8080
+        ```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+        The API is now available at `http://localhost:8080`.
+      </Step>
 
-### Step 3: Go live
+      <Step title="Start the web UI">
+        In a second terminal, from the `frontend/` directory:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+        ```bash
+        npm install && npm run dev
+        ```
+
+        Open **http://localhost:5173** — the dev server proxies `/api/*` to the API on port 8080.
+      </Step>
+
+      <Step title="Check the health endpoint">
+        ```bash
+        curl -s http://localhost:8080/v1/health
+        ```
+
+        A successful response includes the service status and whether search and frame search are enabled.
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="Docker Compose">
+    <Steps>
+      <Step title="Create a .env file">
+        Create a `.env` file in the project root. This file is not committed.
+
+        ```bash
+        VLLM_BASE_URL=https://your-vllm-host.example/v1
+        VLLM_API_KEY=your-api-key-if-required
+        VLLM_MODEL=gemma4
+        ```
+      </Step>
+
+      <Step title="Build and start the stack">
+        ```bash
+        docker compose up --build
+        ```
+
+        Docker Compose starts two services: `overwatch-api` (port 8080 internally) and `overwatch-ui` (nginx on port 80).
+      </Step>
+
+      <Step title="Check the health endpoint">
+        ```bash
+        curl -s http://localhost/v1/health
+        ```
+      </Step>
+
+      <Step title="Open the web UI">
+        Open **http://localhost/** in your browser. The UI is served by nginx, which also proxies API requests.
+      </Step>
+    </Steps>
+
+    <Note>
+      On first startup, `FRAME_SEARCH_ENABLED=true` (the default) triggers a one-time download of the SigLIP model (`google/siglip-base-patch16-224`, ~400 MB) from HuggingFace Hub. The `overwatch-api` health check has a `start_period` of 300 seconds to allow for this download. Subsequent restarts are fast because the model is cached in the `hf-cache` named volume.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Submit your first job
+
+Once the API is running, submit a video job. Overwatch watches the ingest directory automatically, but you can also create jobs directly via the API.
+
+<Steps>
+  <Step title="Drop a file into the ingest directory">
+    Copy a `.mp4`, `.mkv`, or `.mov` file into `data/ingest/`. Overwatch detects new files automatically after a 2-second stability window (`INGEST_STABLE_SEC`).
+  </Step>
+
+  <Step title="Or submit a job by filename">
+    If you are running Docker Compose, use the container-side path (under `/data/ingest`):
+
+    ```bash
+    curl -s -X POST http://localhost/v1/jobs \
+      -H 'Content-Type: application/json' \
+      -d '{"filename":"warehouse-1.mp4"}'
+    ```
+
+    For local (no Docker), use port 8080:
+
+    ```bash
+    curl -s -X POST http://localhost:8080/v1/jobs \
+      -H 'Content-Type: application/json' \
+      -d '{"filename":"warehouse-1.mp4"}'
+    ```
+  </Step>
+
+  <Step title="Or upload a file directly">
+    ```bash
+    curl -s -X POST http://localhost/v1/jobs/upload \
+      -F "file=@/path/to/local/video.mp4"
+    ```
+  </Step>
+
+  <Step title="List jobs to confirm">
+    ```bash
+    curl -s http://localhost/v1/jobs
+    ```
+
+    The response includes each job's `id`, `status`, and file metadata.
+  </Step>
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Deploy with Docker Compose" icon="server" href="/deployment">
+    Configure volumes, environment variables, and the optional local GPU vLLM profile.
+  </Card>
+  <Card title="AI agents and industry pipelines" icon="robot" href="/concepts/agents">
+    Run synthesis, risk review, incident briefs, and 11 pre-built industry pipelines.
+  </Card>
+  <Card title="Hybrid search" icon="magnifying-glass" href="/concepts/search">
+    Query across all videos and agent outputs using text or an uploaded image.
+  </Card>
+  <Card title="Configuration reference" icon="gear" href="/configuration/environment">
+    All environment variables with defaults and descriptions.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

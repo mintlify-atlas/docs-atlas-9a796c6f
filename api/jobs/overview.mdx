@@ -1,0 +1,246 @@
+---
+title: "Jobs API — health, list, get, delete, and search status"
+description: "Reference for the Overwatch health check, job list, get, delete, and search-status endpoints. Includes the full JobRecord model schema."
+---
+
+A **job** is the central unit of work in Overwatch. Each job represents a single video file moving through the analysis pipeline — from ingestion to chunked LLM analysis to agent processing. Every event, agent result, and search-index document belongs to a job. The endpoints on this page let you inspect the service health, list and retrieve jobs, remove them, and check how many documents have been indexed for each job.
+
+---
+
+## GET /v1/health
+
+Check whether the API is running and whether the text search and frame search subsystems are available.
+
+```bash
+curl -s http://localhost/v1/health
+```
+
+**Response**
+
+```json
+{
+  "status": "ok",
+  "search": "ready",
+  "frame_search": "ready"
+}
+```
+
+<ResponseField name="status" type="string" required>
+  Always `"ok"` when the API process is healthy.
+</ResponseField>
+
+<ResponseField name="search" type="string" required>
+  `"ready"` if the text search indexer is initialised, `"unavailable"` otherwise (e.g. `SEARCH_ENABLED=false`).
+</ResponseField>
+
+<ResponseField name="frame_search" type="string" required>
+  `"ready"` if the SigLIP frame indexer is initialised, `"unavailable"` otherwise (e.g. `FRAME_SEARCH_ENABLED=false`).
+</ResponseField>
+
+---
+
+## GET /v1/jobs
+
+Return a list of recent jobs, newest first.
+
+```bash
+curl -s http://localhost/v1/jobs?limit=10
+```
+
+**Query parameters**
+
+<ParamField query="limit" type="number" default="50">
+  Maximum number of jobs to return. Capped at `200`.
+</ParamField>
+
+**Response** — array of `JobRecord`
+
+```json
+[
+  {
+    "id": "a1b2c3d4",
+    "source_type": "file",
+    "source_path": "/data/ingest/warehouse-1.mp4",
+    "status": "completed",
+    "created_at": "2025-04-01T10:00:00Z",
+    "updated_at": "2025-04-01T10:05:00Z",
+    "error": null,
+    "meta": { "fingerprint": "52428800:1743504000000000000", "ingest": "api" },
+    "summary": null
+  }
+]
+```
+
+---
+
+## GET /v1/jobs/{job_id}
+
+Retrieve a single job by ID.
+
+```bash
+curl -s http://localhost/v1/jobs/a1b2c3d4
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The unique job identifier returned when the job was created.
+</ParamField>
+
+**Response** — `JobRecord`
+
+Returns `404 Not Found` if no job with that ID exists.
+
+---
+
+## DELETE /v1/jobs/{job_id}
+
+Permanently delete a job and all associated data: events, agent runs, search-index documents, and frame embeddings.
+
+```bash
+curl -s -X DELETE http://localhost/v1/jobs/a1b2c3d4
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The unique job identifier to delete.
+</ParamField>
+
+**Response** — `204 No Content` on success, `404 Not Found` if the job does not exist.
+
+<Note>
+  Deletion also removes all ChromaDB text embeddings for the job's chunk analyses and agent outputs, as well as all SigLIP frame embeddings. This action is irreversible.
+</Note>
+
+---
+
+## GET /v1/jobs/{job_id}/search-status
+
+Return the number of documents indexed in the text search engine and the frame search engine for a given job.
+
+```bash
+curl -s http://localhost/v1/jobs/a1b2c3d4/search-status
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The unique job identifier to query.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "job_id": "a1b2c3d4",
+  "indexed_doc_count": 12,
+  "search_enabled": true,
+  "indexed_frame_count": 87,
+  "frame_search_enabled": true
+}
+```
+
+<ResponseField name="job_id" type="string" required>
+  The job identifier you requested.
+</ResponseField>
+
+<ResponseField name="indexed_doc_count" type="number" required>
+  Number of text documents (chunk analyses and agent outputs) indexed for this job.
+</ResponseField>
+
+<ResponseField name="search_enabled" type="boolean" required>
+  `true` if the text search indexer is active, `false` if `SEARCH_ENABLED=false`.
+</ResponseField>
+
+<ResponseField name="indexed_frame_count" type="number" required>
+  Number of video frame embeddings indexed for this job.
+</ResponseField>
+
+<ResponseField name="frame_search_enabled" type="boolean" required>
+  `true` if the SigLIP frame indexer is active, `false` if `FRAME_SEARCH_ENABLED=false`.
+</ResponseField>
+
+---
+
+## POST /v1/jobs/{job_id}/search-reindex
+
+Rebuild the search index and frame embeddings for a specific job from its stored events. Use this after enabling `SEARCH_ENABLED` or `FRAME_SEARCH_ENABLED` on a deployment that has existing completed jobs, or after upgrading the indexer schema.
+
+```bash
+curl -s -X POST http://localhost/v1/jobs/a1b2c3d4/search-reindex
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The unique job identifier to reindex.
+</ParamField>
+
+**Response** — `202 Accepted`
+
+```json
+{
+  "job_id": "a1b2c3d4",
+  "events_reindexed": 5,
+  "frames_indexed": 87,
+  "status": "completed"
+}
+```
+
+<ResponseField name="events_reindexed" type="number" required>
+  Number of chunk analysis and agent events re-indexed into ChromaDB.
+</ResponseField>
+
+<ResponseField name="frames_indexed" type="number" required>
+  Number of video frames re-embedded with SigLIP. `0` if `FRAME_SEARCH_ENABLED=false`.
+</ResponseField>
+
+**Error responses**
+
+| Status | Reason |
+|--------|--------|
+| `404` | Job not found |
+| `503` | Search indexer is not available (`SEARCH_ENABLED=false`) |
+
+---
+
+## JobRecord model
+
+Every job endpoint returns a `JobRecord` object with the following fields.
+
+<ResponseField name="id" type="string" required>
+  Unique identifier for the job (UUID hex string).
+</ResponseField>
+
+<ResponseField name="source_type" type="string" required>
+  How the video was sourced. One of `"file"` or `"rtsp_segment"`.
+</ResponseField>
+
+<ResponseField name="source_path" type="string" required>
+  Absolute path to the video file inside the server environment (container path in Docker).
+</ResponseField>
+
+<ResponseField name="status" type="string" required>
+  Current pipeline status. One of `"pending"`, `"processing"`, `"completed"`, or `"failed"`.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO 8601 UTC timestamp of when the job was created.
+</ResponseField>
+
+<ResponseField name="updated_at" type="string" required>
+  ISO 8601 UTC timestamp of the most recent status change.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Human-readable error message if `status` is `"failed"`, otherwise `null`.
+</ResponseField>
+
+<ResponseField name="meta" type="object">
+  Internal metadata such as the file fingerprint and ingest method.
+</ResponseField>
+
+<ResponseField name="summary" type="object">
+  Aggregated `JobSummaryPayload` after the job completes. `null` until analysis finishes. See [Job events and summary](/api/jobs/events-summary) for the full schema.
+</ResponseField>

@@ -1,0 +1,139 @@
+---
+title: "Hybrid RAG search across Overwatch video analysis"
+description: "Discover how Overwatch fuses ChromaDB vector search, BM25 keyword search, and SigLIP frame embeddings via Reciprocal Rank Fusion into one result list."
+---
+
+Overwatch's search system lets you query across every video and every agent output with a single API call — no video metadata pre-knowledge required. It combines three independent retrieval methods and fuses their rankings using Reciprocal Rank Fusion (RRF) to produce a single ranked result list.
+
+## The three search components
+
+<Note>
+Search requires `SEARCH_ENABLED=true` (the default) and the `chromadb`, `sentence-transformers`, and `rank-bm25` packages installed. Frame search additionally requires `FRAME_SEARCH_ENABLED=true` and the `transformers` package with `google/siglip-base-patch16-224` downloaded (~400 MB). If either is disabled, the system degrades gracefully with `503` responses on the affected routes.
+</Note>
+
+### ChromaDB vector search
+
+All text analysis results are embedded with `BAAI/bge-small-en-v1.5` (384-dimensional sentence-transformers) and stored in the `overwatch_events` ChromaDB collection with cosine distance. This enables semantic similarity search — queries like "person acting suspiciously near entrance" match relevant results even when the exact words are not present in the indexed text.
+
+### BM25 keyword search
+
+An in-memory BM25 index (`rank_bm25.BM25Okapi`) is maintained over the same document corpus as ChromaDB. It is rebuilt from the `overwatch_events` collection on startup and updated incrementally as new documents are indexed. BM25 excels at exact keyword matches that semantic search may under-rank, such as specific object labels or event types.
+
+### SigLIP frame embeddings
+
+When `include_frames=true`, a third retrieval pass runs against the `overwatch_frames` ChromaDB collection using the SigLIP text encoder (`google/siglip-base-patch16-224`, 768-dim). This is a cross-modal search: your text query is encoded into SigLIP's shared text-image embedding space and matched against pre-computed image embeddings of video keyframes. No pixel data is ever stored — only the float32 vectors.
+
+## Reciprocal Rank Fusion (RRF)
+
+The three rankings are merged using Reciprocal Rank Fusion with `k=60`:
+
+```text
+score(doc) = Σ  1 / (k + rank_in_list_i + 1)
+             i ∈ {vector, BM25, SigLIP-frame}
+```
+
+A document appearing in multiple lists accumulates contributions from each. Documents ranked highly in any single list score well; documents appearing in all three lists score highest. The fused list is then filtered and truncated to your requested `limit`.
+
+## What gets indexed
+
+The search index covers the full analysis output for every completed job:
+
+| Content type | Source | Indexed fields |
+|---|---|---|
+| Scene summary | Observe pass | `scene_summary` string |
+| Observations | Observe pass | `what`, `where_approx`, `when_hint` joined |
+| Main events | Main events pass | `title` and `detail` joined |
+| Security items | Security pass | `[category] description` with severity metadata |
+| Logistics items | Logistics pass | `label: description` |
+| Agent outputs | Any completed agent run | All text fields extracted per agent kind |
+| Frame embeddings | SigLIP indexer | One embedding per keyframe (text: timestamp + filename) |
+
+Agent outputs are indexed immediately after each agent run completes, so they become searchable without a restart or manual reindex.
+
+## Sending a search request
+
+Send a `POST` to `/v1/search` with a `SearchQuery` body:
+
+```bash
+curl -s -X POST http://localhost/v1/search \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "query": "forklift near pedestrian loading dock",
+    "limit": 10,
+    "job_ids": ["abc123"],
+    "severity": "high",
+    "synthesize_answer": true,
+    "include_frames": true
+  }'
+```
+
+### SearchQuery schema
+
+```python
+class SearchQuery(BaseModel):
+    query: str                        # 1–2000 characters
+    limit: int = 10                   # 1–50 results
+    job_ids: list[str] | None = None  # restrict to specific jobs; omit for cross-job
+    agent_types: list[str] | None = None  # e.g. ["chunk_analysis", "risk_review"]
+    severity: str | None = None       # "high", "medium", "low"
+    synthesize_answer: bool = False   # generate LLM answer from top results
+    include_frames: bool = True       # include SigLIP frame results
+```
+
+### Filters
+
+- **`job_ids`** — restricts vector search and post-fusion filtering to the specified job IDs. Omit for a cross-job search across all videos.
+- **`agent_types`** — filters by the originating component, such as `"chunk_analysis"` for pipeline output, `"risk_review"` for agent output, or `"frame_embed"` for frame results.
+- **`severity`** — filters to results with a matching severity label. Security items carry `low`, `medium`, or `high` from the LLM; frame results do not carry severity.
+
+## AI answer synthesis
+
+When you set `synthesize_answer: true`, Overwatch assembles the top results into a context window (capped at 12,000 characters) and sends them to the configured vLLM endpoint. The model returns a 2–4 sentence answer grounded in the retrieved sources, citing video filenames and timestamps where available.
+
+This requires `VLLM_BASE_URL` to be set. If no results are found or the LLM call fails, `answer` is `null` in the response.
+
+## Including frame results
+
+Setting `include_frames: true` (the default) adds a SigLIP cross-modal retrieval pass over the `overwatch_frames` collection. Frame results appear in the fused ranking alongside text results. Each frame result carries a `source` with `content_type: "frame"` and a `start_pts_ms` timestamp.
+
+To search video frames exclusively, set `agent_types: ["frame_embed"]` in addition to `include_frames: true`.
+
+## SearchResponse schema
+
+```python
+class SearchResponse(BaseModel):
+    query: str
+    answer: str | None = None    # populated when synthesize_answer=true
+    results: list[SearchResult]
+    total_found: int             # total candidates before limit truncation
+
+class SearchResult(BaseModel):
+    text: str
+    score: float                 # RRF score
+    source: SearchSource
+
+class SearchSource(BaseModel):
+    job_id: str
+    source_path: str
+    video_filename: str
+    chunk_index: int | None = None
+    start_pts_ms: int | None = None
+    end_pts_ms: int | None = None
+    agent_type: str              # e.g. "chunk_analysis", "risk_review", "frame_embed"
+    content_type: str            # e.g. "security", "agent_text", "frame"
+    severity: str | None = None
+```
+
+## Image-to-frame search
+
+To find frames visually similar to a reference image, use the `POST /v1/search/by-image` endpoint with a multipart image upload. Overwatch encodes the image with SigLIP's image encoder (the same embedding space as the stored frame vectors) and returns the nearest frames. This requires `FRAME_SEARCH_ENABLED=true`.
+
+## Checking search index status
+
+You can inspect the state of the search index at any time:
+
+```bash
+curl -s http://localhost/v1/search/index-status
+```
+
+The response includes the total document count, the ChromaDB collection name, the embedding model in use, whether frame search is enabled, and the total number of indexed frames.

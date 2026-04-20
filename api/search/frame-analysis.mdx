@@ -1,0 +1,269 @@
+---
+title: "Frame analysis endpoints — alerts, occupancy, keyframes"
+description: "Read-only endpoints that return SigLIP visual intelligence results: zero-shot alerts, scene changes, occupancy density, keyframes, and anomalies."
+---
+
+These five read-only endpoints expose the results that Overwatch's SigLIP-ViT frame indexer writes to SQLite as it processes each completed job. You can use them to retrieve zero-shot visual alerts, detected scene cuts, per-frame occupancy density scores, diverse representative keyframes, and anomalous frames — all without running any additional searches. The data is available as soon as frame indexing finishes in the background after a job completes.
+
+<Note>
+  All five endpoints return empty or zero-count results for jobs that were completed before `FRAME_SEARCH_ENABLED=true` was set, or before the SigLIP indexer ran. To populate the data for an existing job, call `POST /v1/jobs/{job_id}/search-reindex`, which rebuilds both the text index and the frame embeddings.
+</Note>
+
+---
+
+## GET /v1/jobs/{job_id}/visual-alerts
+
+Return all frames that matched a zero-shot SigLIP alert prompt above the configured threshold (`VISUAL_ALERT_THRESHOLD`, default `0.20`). Each alert corresponds to a `visual_alert` event stored in SQLite.
+
+```bash
+curl -s http://localhost/v1/jobs/abc123/visual-alerts
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The job to retrieve visual alerts for.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "job_id": "abc123",
+  "alerts": [
+    {
+      "event_id": 42,
+      "pts_ms": 14000,
+      "severity": "high",
+      "prompt": "forklift operating near a pedestrian",
+      "score": 0.31
+    }
+  ],
+  "count": 1
+}
+```
+
+<ResponseField name="job_id" type="string" required>
+  The job identifier you requested.
+</ResponseField>
+
+<ResponseField name="alerts" type="object[]" required>
+  List of visual alert events. Empty array if no alerts were triggered or if frame indexing has not run.
+
+  <Expandable title="Alert properties">
+    <ResponseField name="event_id" type="number" required>
+      SQLite row ID of the underlying event record.
+    </ResponseField>
+
+    <ResponseField name="pts_ms" type="number | null">
+      Frame timestamp in milliseconds from the start of the video.
+    </ResponseField>
+
+    <ResponseField name="severity" type="string | null">
+      Severity label assigned when the alert was emitted.
+    </ResponseField>
+
+    <ResponseField name="prompt" type="string">
+      The zero-shot text prompt that matched this frame (from `VISUAL_ALERT_PROMPTS`).
+    </ResponseField>
+
+    <ResponseField name="score" type="number">
+      SigLIP cosine similarity score between the frame embedding and the alert prompt. Higher values indicate a stronger match.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="count" type="number" required>
+  Total number of alerts returned.
+</ResponseField>
+
+---
+
+## GET /v1/jobs/{job_id}/scene-changes
+
+Return detected scene cuts for a job. A scene change is flagged when the cosine distance between consecutive frame embeddings exceeds `SCENE_CHANGE_THRESHOLD` (default `0.25`).
+
+```bash
+curl -s http://localhost/v1/jobs/abc123/scene-changes
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The job to retrieve scene changes for.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "job_id": "abc123",
+  "changes": [
+    { "pts_ms": 7000, "distance": 0.38 },
+    { "pts_ms": 23000, "distance": 0.51 }
+  ],
+  "count": 2
+}
+```
+
+<ResponseField name="job_id" type="string" required>
+  The job identifier you requested.
+</ResponseField>
+
+<ResponseField name="changes" type="object[]" required>
+  List of detected scene cuts. Empty array if no cuts were detected or if frame indexing has not run.
+
+  <Expandable title="Scene change properties">
+    <ResponseField name="pts_ms" type="number">
+      Timestamp of the frame where the scene cut was detected, in milliseconds.
+    </ResponseField>
+
+    <ResponseField name="distance" type="number">
+      Cosine distance between this frame and the previous one. Higher values indicate a more abrupt visual transition.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="count" type="number">
+  Total number of detected cuts.
+</ResponseField>
+
+---
+
+## GET /v1/jobs/{job_id}/occupancy
+
+Return the per-frame occupancy density timeline for a job. Each entry is a score on an empty↔crowded axis computed by comparing each frame embedding against occupancy probe embeddings.
+
+```bash
+curl -s http://localhost/v1/jobs/abc123/occupancy
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The job to retrieve the occupancy timeline for.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "job_id": "abc123",
+  "timeline": [
+    { "pts_ms": 0, "score": 0.12 },
+    { "pts_ms": 1000, "score": 0.47 },
+    { "pts_ms": 2000, "score": 0.83 }
+  ]
+}
+```
+
+<ResponseField name="job_id" type="string" required>
+  The job identifier you requested.
+</ResponseField>
+
+<ResponseField name="timeline" type="object[]" required>
+  Ordered list of per-frame occupancy scores. Empty array if frame indexing has not run or if `OCCUPANCY_SCORING_ENABLED=false`.
+
+  <Expandable title="Timeline entry properties">
+    <ResponseField name="pts_ms" type="number">
+      Frame timestamp in milliseconds from the start of the video.
+    </ResponseField>
+
+    <ResponseField name="score" type="number">
+      Occupancy density score from `0.0` (empty) to `1.0` (crowded).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## GET /v1/jobs/{job_id}/keyframes
+
+Return the diverse representative keyframe timestamps selected for a job. Overwatch uses greedy farthest-point sampling over frame embeddings to pick the most visually distinct moments (controlled by `FRAME_KEYFRAME_COUNT`, default `8`).
+
+```bash
+curl -s http://localhost/v1/jobs/abc123/keyframes
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The job to retrieve keyframes for.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "job_id": "abc123",
+  "keyframes": [
+    { "pts_ms": 0 },
+    { "pts_ms": 5000 },
+    { "pts_ms": 11000 }
+  ]
+}
+```
+
+<ResponseField name="job_id" type="string" required>
+  The job identifier you requested.
+</ResponseField>
+
+<ResponseField name="keyframes" type="object[]" required>
+  List of selected keyframe timestamps. Empty array if frame indexing has not run.
+
+  <Expandable title="Keyframe properties">
+    <ResponseField name="pts_ms" type="number">
+      Frame timestamp in milliseconds from the start of the video.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## GET /v1/jobs/{job_id}/anomalies
+
+Return frames flagged as anomalous for a job. A frame is flagged when its cosine distance from the job's visual centroid (mean embedding) exceeds `ANOMALY_THRESHOLD` (default `0.30`).
+
+```bash
+curl -s http://localhost/v1/jobs/abc123/anomalies
+```
+
+**Path parameters**
+
+<ParamField path="job_id" type="string" required>
+  The job to retrieve anomalous frames for.
+</ParamField>
+
+**Response**
+
+```json
+{
+  "job_id": "abc123",
+  "anomalies": [
+    { "pts_ms": 18000, "distance": 0.44 }
+  ],
+  "count": 1
+}
+```
+
+<ResponseField name="job_id" type="string" required>
+  The job identifier you requested.
+</ResponseField>
+
+<ResponseField name="anomalies" type="object[]" required>
+  List of anomalous frames. Empty array if no anomalies were detected or if frame indexing has not run.
+
+  <Expandable title="Anomaly properties">
+    <ResponseField name="pts_ms" type="number">
+      Frame timestamp in milliseconds from the start of the video.
+    </ResponseField>
+
+    <ResponseField name="distance" type="number">
+      Cosine distance from the job's visual centroid. Higher values indicate frames that are more visually unlike the rest of the video.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="count" type="number" required>
+  Total number of anomalous frames returned.
+</ResponseField>

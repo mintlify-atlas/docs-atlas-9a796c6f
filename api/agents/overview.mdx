@@ -1,0 +1,411 @@
+---
+title: "Agent runs API — queue, poll, and retrieve results"
+description: "Enqueue async agent runs against a completed job, poll for status, and retrieve structured results from all seven Overwatch AI agents."
+---
+
+Overwatch agents run asynchronously over the structured JSON summary produced when a job completes. The pattern is always the same: enqueue a run, poll until `status` is `completed` or `failed`, then read the result — either from the run record itself or from the per-agent shortcut endpoint that always returns the latest cached output.
+
+<Note>
+  Results are cached per job. If a completed result already exists, re-queuing the same agent returns the cached output unless you pass `force: true`. Use `force: true` to re-run the LLM and overwrite the stored result.
+</Note>
+
+## Enqueue an agent run
+
+<br />
+
+**POST /v1/jobs/\{job_id\}/agent-runs**
+
+Queue a single agent run. The job must be `completed` and have a summary before you can enqueue any agent.
+
+### Request body
+
+<ParamField body="agent" type="string" required>
+  The agent to run. One of: `synthesis`, `risk_review`, `incident_brief`, `compliance_brief`, `loss_prevention`, `perimeter_chain`, `privacy_review`.
+</ParamField>
+
+<ParamField body="force" type="boolean" default="false">
+  When `true`, bypasses the cached result and re-runs the LLM, overwriting the stored event.
+</ParamField>
+
+### Response — 202 Accepted
+
+<ResponseField name="run_id" type="string">
+  Unique ID for this agent run. Use it to poll status.
+</ResponseField>
+
+<ResponseField name="job_id" type="string">
+  The job this run belongs to.
+</ResponseField>
+
+<ResponseField name="agent" type="string">
+  The agent kind that was enqueued.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Initial status — always `pending` on creation.
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  ISO 8601 timestamp.
+</ResponseField>
+
+<ResponseField name="poll_url" type="string">
+  Convenience URL: `/v1/agent-runs/{run_id}`.
+</ResponseField>
+
+### Errors
+
+| Status | Meaning |
+|---|---|
+| 404 | Job not found |
+| 409 | Job is not yet `completed` |
+| 400 | Job has no summary (chunk analysis did not produce one) |
+| 503 | `VLLM_BASE_URL` is not configured |
+
+<CodeGroup>
+
+```bash Enqueue synthesis
+curl -s -X POST http://localhost/v1/jobs/JOB_ID/agent-runs \
+  -H "Content-Type: application/json" \
+  -d '{"agent": "synthesis", "force": false}'
+```
+
+```bash Enqueue with force
+curl -s -X POST http://localhost/v1/jobs/JOB_ID/agent-runs \
+  -H "Content-Type: application/json" \
+  -d '{"agent": "risk_review", "force": true}'
+```
+
+</CodeGroup>
+
+---
+
+## Poll agent run status
+
+**GET /v1/agent-runs/\{run_id\}**
+
+Returns the current state of an agent run. Poll this endpoint until `status` is `completed` or `failed`.
+
+### Response — AgentRunOut
+
+<ResponseField name="id" type="string">
+  Run ID.
+</ResponseField>
+
+<ResponseField name="job_id" type="string">
+  Parent job ID.
+</ResponseField>
+
+<ResponseField name="agent" type="string">
+  Agent kind: `synthesis`, `risk_review`, `incident_brief`, `compliance_brief`, `loss_prevention`, `perimeter_chain`, or `privacy_review`.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  One of: `pending`, `processing`, `completed`, `failed`.
+</ResponseField>
+
+<ResponseField name="force" type="boolean">
+  Whether the run bypassed caching.
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  ISO 8601 creation timestamp.
+</ResponseField>
+
+<ResponseField name="updated_at" type="string">
+  ISO 8601 last-updated timestamp.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Error message if `status` is `failed`, otherwise `null`.
+</ResponseField>
+
+<ResponseField name="result" type="object">
+  Structured agent output once `status` is `completed`. Shape depends on the agent — see [Agent result schemas](#agent-result-schemas) below.
+</ResponseField>
+
+<ResponseField name="event_id" type="integer">
+  ID of the stored event record, or `null` if the run has not yet written a result.
+</ResponseField>
+
+<ResponseField name="meta" type="object">
+  Internal metadata dict (model name, attempt count, etc.).
+</ResponseField>
+
+```bash Poll run status
+curl -s http://localhost/v1/agent-runs/RUN_ID
+```
+
+---
+
+## List runs for a job
+
+**GET /v1/jobs/\{job_id\}/agent-runs**
+
+Returns all agent runs enqueued for a job, newest first.
+
+### Query parameters
+
+<ParamField query="limit" type="number" default="30">
+  Maximum number of runs to return. Capped at 100.
+</ParamField>
+
+### Response
+
+<ResponseField name="items" type="AgentRunOut[]">
+  Array of agent run objects. See [Poll agent run status](#poll-agent-run-status) for field definitions.
+</ResponseField>
+
+---
+
+## Per-agent result endpoints
+
+Each agent has a dedicated shortcut endpoint that returns the latest cached result for a job without needing a `run_id`. These endpoints return 404 if no run has completed yet.
+
+| Agent | Endpoint |
+|---|---|
+| Synthesis | `GET /v1/jobs/{job_id}/agents/synthesis` |
+| Risk review | `GET /v1/jobs/{job_id}/agents/risk-review` |
+| Incident brief | `GET /v1/jobs/{job_id}/agents/incident-brief` |
+| Compliance brief | `GET /v1/jobs/{job_id}/agents/compliance-brief` |
+| Loss prevention | `GET /v1/jobs/{job_id}/agents/loss-prevention` |
+| Perimeter chain | `GET /v1/jobs/{job_id}/agents/perimeter-chain` |
+| Privacy review | `GET /v1/jobs/{job_id}/agents/privacy-review` |
+
+The synthesis agent also supports a `POST` endpoint that can run either async (default) or in blocking mode:
+
+**POST /v1/jobs/\{job_id\}/agents/synthesis**
+
+<ParamField query="blocking" type="boolean" default="false">
+  When `false` (default), enqueues an async run and returns 202. When `true`, runs the LLM inline and returns the result directly in the response body. The blocking mode is a legacy convenience for single calls; prefer the async queue for production use.
+</ParamField>
+
+<ParamField query="force" type="boolean" default="false">
+  When `true`, bypasses the cached result and re-runs the LLM even if a result already exists.
+</ParamField>
+
+```bash
+# Async (default) — returns 202 with run_id
+curl -s -X POST "http://localhost/v1/jobs/JOB_ID/agents/synthesis"
+
+# Blocking — waits for the LLM and returns the result inline
+curl -s -X POST "http://localhost/v1/jobs/JOB_ID/agents/synthesis?blocking=true"
+```
+
+<Note>
+  The blocking mode (`blocking=true`) ties up the HTTP connection for the duration of the LLM call. Use the async queue (`blocking=false`) for production workloads or when processing multiple videos concurrently.
+</Note>
+
+All per-agent endpoints return the same envelope:
+
+<ResponseField name="event_id" type="integer">
+  ID of the event record storing this result.
+</ResponseField>
+
+<ResponseField name="observed_at" type="string">
+  ISO 8601 timestamp of when the result was written.
+</ResponseField>
+
+<ResponseField name="result" type="object">
+  Structured agent result. `null` if the run failed.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Error string if the agent failed, otherwise `null`.
+</ResponseField>
+
+<ResponseField name="attempts" type="integer">
+  Number of LLM attempts made.
+</ResponseField>
+
+<ResponseField name="truncated_input" type="boolean">
+  Whether the job summary was truncated before being sent to the model.
+</ResponseField>
+
+<ResponseField name="model" type="string">
+  Model identifier used for this run.
+</ResponseField>
+
+---
+
+## Agent result schemas
+
+The `result` field in each run or per-agent response contains the structured output for that agent. All schemas are defined in `models.py`.
+
+<AccordionGroup>
+
+<Accordion title="SynthesisAgentResult">
+
+High-level narrative and key observations across the full job.
+
+<ResponseField name="executive_summary" type="string">
+  Short narrative for an operator, 2–5 sentences.
+</ResponseField>
+
+<ResponseField name="key_observations" type="string[]">
+  Bullet facts grounded in the chunk analyses. Up to 24 items.
+</ResponseField>
+
+<ResponseField name="security_highlights" type="string[]">
+  Security-relevant observations. Up to 16 items.
+</ResponseField>
+
+<ResponseField name="logistics_highlights" type="string[]">
+  Logistics-relevant observations. Up to 16 items.
+</ResponseField>
+
+<ResponseField name="attendance_summary" type="string">
+  One short paragraph; counts only, no identities.
+</ResponseField>
+
+<ResponseField name="recommended_actions" type="string[]">
+  Concrete next steps for review or follow-up. Up to 12 items.
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="RiskReviewAgentResult">
+
+Security and operational risk triage from the job summary.
+
+<ResponseField name="overall_risk" type="string">
+  Aggregate risk level: `low`, `medium`, `high`, or `unknown`.
+</ResponseField>
+
+<ResponseField name="requires_immediate_review" type="boolean">
+  `true` if the agent flags this job for urgent human attention.
+</ResponseField>
+
+<ResponseField name="risk_factors" type="string[]">
+  Concrete concerns grounded in chunk-level signals. Up to 16 items.
+</ResponseField>
+
+<ResponseField name="operator_notes" type="string">
+  Short guidance for a human reviewer, 2–4 sentences.
+</ResponseField>
+
+<ResponseField name="mitigations_suggested" type="string[]">
+  Suggested mitigating actions. Up to 12 items.
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="IncidentBriefAgentResult">
+
+Incident-style narrative without identities, suitable for handoff.
+
+<ResponseField name="narrative" type="string">
+  What-happened story for handoff, 2–6 sentences.
+</ResponseField>
+
+<ResponseField name="key_moments" type="string[]">
+  Timestamp-free bullet highlights from the summary. Up to 12 items.
+</ResponseField>
+
+<ResponseField name="situational_factors" type="string[]">
+  Environment, flow, or context factors — not blame. Up to 12 items.
+</ResponseField>
+
+<ResponseField name="suggested_followups" type="string[]">
+  Concrete checks or next steps. Up to 10 items.
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="ComplianceBriefAgentResult">
+
+Generic SOP and safety-alignment read across industries.
+
+<ResponseField name="overall_alignment" type="string">
+  One of: `aligned`, `partial`, `unclear`, `concerns`.
+</ResponseField>
+
+<ResponseField name="observed_practices" type="string[]">
+  Behaviours or conditions consistent with common procedures. Up to 16 items.
+</ResponseField>
+
+<ResponseField name="gaps_or_concerns" type="string[]">
+  Possible procedure gaps or hazards supported by the data. Up to 16 items.
+</ResponseField>
+
+<ResponseField name="recommended_verifications" type="string[]">
+  On-site checks an auditor or supervisor might perform. Up to 12 items.
+</ResponseField>
+
+<ResponseField name="notes" type="string">
+  Short neutral summary for compliance handoff.
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="LossPreventionAgentResult">
+
+Retail and logistics loss prevention narrative without identities.
+
+<ResponseField name="narrative" type="string">
+  Sequence-oriented LP narrative with no names or IDs.
+</ResponseField>
+
+<ResponseField name="behavioral_observations" type="string[]">
+  Observed behaviours relevant to loss prevention. Up to 14 items.
+</ResponseField>
+
+<ResponseField name="risk_level" type="string">
+  One of: `low`, `medium`, `high`, `unknown`.
+</ResponseField>
+
+<ResponseField name="suggested_actions" type="string[]">
+  Recommended LP follow-up actions. Up to 10 items.
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="PerimeterChainAgentResult">
+
+Ordered boundary and access storyline for sites, campuses, and utilities.
+
+<ResponseField name="chain_narrative" type="string">
+  What happened along perimeter, entries, or access-relevant areas in chronological order.
+</ResponseField>
+
+<ResponseField name="key_events" type="string[]">
+  Notable perimeter events. Up to 14 items.
+</ResponseField>
+
+<ResponseField name="zones_or_segments" type="string[]">
+  Generic area labels inferred from scene text (e.g. dock, gate, lobby). Up to 12 items.
+</ResponseField>
+
+<ResponseField name="follow_up_checks" type="string[]">
+  Recommended follow-up checks for access or perimeter concerns. Up to 10 items.
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="PrivacyReviewAgentResult">
+
+Review of structured summary text for identity and sensitive-inference risks.
+
+<ResponseField name="overall_privacy_risk" type="string">
+  One of: `low`, `medium`, `high`, `unknown`.
+</ResponseField>
+
+<ResponseField name="identity_inference_risks" type="string[]">
+  Ways the descriptions could enable re-identification when combined with other data. Up to 12 items.
+</ResponseField>
+
+<ResponseField name="sensitive_descriptors" type="string[]">
+  Categories of sensitive attributes appearing in the input. Up to 12 items.
+</ResponseField>
+
+<ResponseField name="safe_output_guidance" type="string[]">
+  Concrete guidance for external reporting or retention. Up to 12 items.
+</ResponseField>
+
+<ResponseField name="summary" type="string">
+  2–4 sentences for privacy or DPO handoff.
+</ResponseField>
+
+</Accordion>
+
+</AccordionGroup>

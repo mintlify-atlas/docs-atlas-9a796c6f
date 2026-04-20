@@ -1,0 +1,131 @@
+---
+title: "Zero-shot visual alerting with SigLIP in Overwatch"
+description: "Score every frame against configurable text prompts using SigLIP cosine similarity. Customize prompts and tune the alert threshold per scene type."
+---
+
+Zero-shot visual alerting lets you describe the situations you want to detect in plain English. Overwatch embeds each alert prompt once at startup, then scores every frame against every prompt using SigLIP cosine similarity. Frames that meet the similarity threshold emit `visual_alert` events, which you can retrieve via the API and view in the Frame Analysis panel of the web UI.
+
+## How it works
+
+<Steps>
+  <Step title="Embed alert prompts">
+    At startup, Overwatch embeds all configured alert prompts using the SigLIP text encoder. Each prompt becomes a 768-dimensional L2-normalized vector, stored in memory for the lifetime of the process.
+  </Step>
+  <Step title="Extract and embed frames">
+    When a job completes, Overwatch extracts frames at `FRAME_SAMPLE_FPS` (default `1.0` fps) and embeds each one using the SigLIP image encoder. The result is a set of 768-dimensional frame vectors.
+  </Step>
+  <Step title="Score every frame against every prompt">
+    For each (frame, prompt) pair, Overwatch computes cosine similarity. Because both vectors are L2-normalized, this is a simple dot product. Frames where `similarity ≥ VISUAL_ALERT_THRESHOLD` trigger an alert.
+  </Step>
+  <Step title="Emit visual_alert events">
+    Each match is stored as a `visual_alert` event in SQLite with `pts_ms`, `prompt`, `score`, and `severity`. Severity is `high` when `score ≥ 0.35`, otherwise `medium`.
+  </Step>
+</Steps>
+
+## Default alert prompts
+
+Overwatch ships with six safety-focused prompts that cover common surveillance scenarios:
+
+| Prompt | Scenario |
+|---|---|
+| `person lying on the ground` | Fall detection, medical emergency |
+| `fire or smoke visible` | Fire safety |
+| `person climbing over a fence or barrier` | Perimeter breach |
+| `crowd blocking an emergency exit` | Evacuation hazard |
+| `forklift operating near a pedestrian` | Workplace safety |
+| `unattended bag or package near a doorway` | Security screening |
+
+These are defined in `config.py` as the default value for `VISUAL_ALERT_PROMPTS`.
+
+## Customizing prompts
+
+Set the `VISUAL_ALERT_PROMPTS` environment variable to a comma-separated list of your own prompts. Your prompts replace the defaults entirely.
+
+```bash
+export VISUAL_ALERT_PROMPTS="person without a hard hat,spill on the floor,vehicle in pedestrian zone"
+```
+
+In Docker Compose, add to your `.env` file or pass via `environment`:
+
+```yaml
+environment:
+  VISUAL_ALERT_PROMPTS: "person without a hard hat,spill on the floor,vehicle in pedestrian zone"
+  VISUAL_ALERT_THRESHOLD: "0.22"
+```
+
+Write prompts as descriptive scene captions — SigLIP was trained on image-caption pairs, so natural, specific language works better than single keywords.
+
+## Threshold tuning
+
+`VISUAL_ALERT_THRESHOLD` controls the minimum cosine similarity required for a frame to trigger an alert. The default is `0.20`.
+
+<Note>
+Lower values make the detector more sensitive and increase the number of alerts, but also raise the false-positive rate. Higher values reduce false positives but may miss genuine matches. Start at the default and adjust per prompt after reviewing your first batch of results. The technical report notes that `0.20` is approximate and requires per-scene calibration.
+</Note>
+
+| Setting | Effect |
+|---|---|
+| `0.15` | High sensitivity — catches more matches, more false positives |
+| `0.20` | Default — balanced starting point |
+| `0.25`–`0.30` | Higher precision — fewer alerts, fewer false positives |
+
+## API reference
+
+### Retrieve visual alerts for a job
+
+```bash
+curl http://localhost/v1/jobs/{job_id}/visual-alerts
+```
+
+**Response:**
+
+```json
+{
+  "job_id": "abc123",
+  "count": 2,
+  "alerts": [
+    {
+      "event_id": 42,
+      "pts_ms": 14000,
+      "severity": "high",
+      "prompt": "forklift operating near a pedestrian",
+      "score": 0.3812,
+      "frame_index": 14,
+      "ts_label": "0:14"
+    },
+    {
+      "event_id": 43,
+      "pts_ms": 27000,
+      "severity": "medium",
+      "prompt": "person lying on the ground",
+      "score": 0.2341,
+      "frame_index": 27,
+      "ts_label": "0:27"
+    }
+  ]
+}
+```
+
+### Response fields
+
+| Field | Type | Description |
+|---|---|---|
+| `job_id` | string | The job the alerts belong to |
+| `count` | integer | Total number of alert events |
+| `alerts[].event_id` | integer | SQLite event row ID |
+| `alerts[].pts_ms` | integer | Frame timestamp in milliseconds |
+| `alerts[].severity` | string | `high` (score ≥ 0.35) or `medium` |
+| `alerts[].prompt` | string | The alert prompt that matched |
+| `alerts[].score` | number | Cosine similarity score (0–1) |
+| `alerts[].frame_index` | integer | Zero-based frame position in the job |
+| `alerts[].ts_label` | string | Human-readable timestamp (`M:SS`) |
+
+## Configuration reference
+
+| Variable | Default | Description |
+|---|---|---|
+| `VISUAL_ALERT_PROMPTS` | _(6 safety prompts)_ | Comma-separated list of zero-shot alert prompts |
+| `VISUAL_ALERT_THRESHOLD` | `0.20` | Minimum cosine similarity to trigger an alert |
+| `VISUAL_ALERT_ENABLED` | `true` | Set `false` to disable alerting without disabling other SigLIP features |
+| `FRAME_SEARCH_ENABLED` | `true` | Must be `true` for any SigLIP feature to run |
+| `SEARCH_ENABLED` | `true` | Must be `true` for `FRAME_SEARCH_ENABLED` to take effect |

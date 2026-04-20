@@ -1,0 +1,78 @@
+---
+title: "SigLIP-ViT visual intelligence in Overwatch explained"
+description: "How Overwatch uses google/siglip-base-patch16-224 to run six automated visual analysis passes over every completed job — no pixel data persisted."
+---
+
+Overwatch embeds every completed job's keyframes with `google/siglip-base-patch16-224`, a vision-language model that places images and text into the same 768-dimensional vector space. Six analysis passes run over those shared frame embeddings automatically — zero-shot alerting, scene change detection, occupancy scoring, diverse keyframe selection, baseline anomaly detection, and image-to-frame similarity search. No pixel data is ever stored; only float32 vectors and lightweight metadata go to ChromaDB.
+
+## The model
+
+Overwatch uses `google/siglip-base-patch16-224` (SigLIP-ViT Base, patch size 16, input resolution 224×224). The model produces 768-dimensional L2-normalized embeddings for both images and text, making cosine similarity a reliable measure of semantic closeness between a frame and a natural-language description.
+
+| Property | Value |
+|---|---|
+| Model ID | `google/siglip-base-patch16-224` |
+| Embedding dimension | 768 |
+| Approximate download size | ~400 MB |
+| Runtime | CPU or CUDA (auto-selected) |
+| Pixel persistence | None — embeddings only |
+
+The model is loaded via HuggingFace `transformers` at startup. On first run, it downloads from HuggingFace Hub (~400 MB). Mount `~/.cache/huggingface` or set `TRANSFORMERS_CACHE` to a Docker volume to avoid re-downloading on every container restart.
+
+<Note>
+`FRAME_SEARCH_ENABLED=true` (default) and `SEARCH_ENABLED=true` (default) are both required for the SigLIP pipeline to start. Set either to `false` to disable frame indexing entirely.
+</Note>
+
+## Six analysis features
+
+All six passes run over the **same set of pre-computed frame embeddings** produced during `index_video_frames()`. Embeddings are computed exactly once per frame; each analysis feature adds only minimal marginal cost on top.
+
+### Zero-shot visual alerting
+
+Configurable text prompts are embedded at startup. For every frame, Overwatch computes cosine similarity between the frame embedding and each prompt embedding. Frames where the similarity meets or exceeds `VISUAL_ALERT_THRESHOLD` (default `0.20`) emit `visual_alert` events with the prompt text, score, and timestamp. No labeled training data is needed — SigLIP's shared text-image space handles the matching.
+
+### Scene change detection
+
+Consecutive frame embeddings are compared by cosine distance (`1 − dot(eᵢ, eᵢ₊₁)`). When the distance exceeds `SCENE_CHANGE_THRESHOLD` (default `0.25`), Overwatch records a scene cut. Results are stored in a single `scene_changes` event per job.
+
+### Occupancy density scoring
+
+Two probe embeddings anchor the density axis: `"an empty area with no people visible"` and `"a crowded area with many people"`. Each frame receives a score between 0 (empty) and 1 (crowded) derived from its relative similarity to the two probes. Results form a per-frame timeline stored as a `frame_occupancy` event.
+
+### Visual diversity keyframes
+
+Greedy farthest-point sampling selects `FRAME_KEYFRAME_COUNT` (default `8`) frames that are maximally spread across the SigLIP embedding space. The seed frame is the one most similar to the global mean; each subsequent selection is the frame farthest from all already-selected frames. This produces a compact visual storyboard without requiring thumbnail storage.
+
+### Baseline anomaly detection
+
+The per-job centroid is the L2-normalized mean of all frame embeddings. Frames whose cosine distance from the centroid exceeds `ANOMALY_THRESHOLD` (default `0.30`) are flagged as visually unlike the rest of the recording. Results are stored as a `frame_anomalies` event and surface events that the LLM analysis may have missed.
+
+### Image-to-frame search
+
+You can upload a reference image to `POST /v1/search/by-image`. Overwatch embeds the query image with SigLIP's image encoder — the same embedding space as the stored frame vectors — and queries ChromaDB for the nearest frames across all jobs.
+
+## Explore further
+
+<CardGroup cols={2}>
+  <Card title="Zero-shot visual alerting" icon="bell" href="/siglip/visual-alerts">
+    Configure alert prompts, tune the similarity threshold, and read the visual-alerts API response
+  </Card>
+  <Card title="Frame analysis" icon="chart-bar" href="/siglip/frame-analysis">
+    Scene change detection, occupancy scoring, keyframe selection, and anomaly detection in detail
+  </Card>
+</CardGroup>
+
+## Privacy and storage
+
+The SigLIP pipeline is explicitly designed so that raw image data cannot be reconstructed from stored embeddings. Only float32 vectors and frame metadata (`pts_ms`, `job_id`, `source_path`, `frame_index`) are written to ChromaDB. No JPEG or pixel data is persisted at any point in the pipeline.
+
+## First-run download
+
+When `FRAME_SEARCH_ENABLED=true`, Overwatch downloads `google/siglip-base-patch16-224` (~400 MB) from HuggingFace Hub on the first startup. To avoid re-downloading on container restarts, mount the HuggingFace cache as a named Docker volume:
+
+```bash
+# In compose.yml or as a bind mount
+-v huggingface_cache:/root/.cache/huggingface
+```
+
+Or set the `TRANSFORMERS_CACHE` environment variable to a persistent path before starting the container.

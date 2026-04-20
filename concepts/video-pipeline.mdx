@@ -1,0 +1,164 @@
+---
+title: "How the Overwatch video pipeline works end to end"
+description: "Learn how Overwatch probes videos with ffprobe, plans chunks, runs four LLM analysis passes per chunk, and rolls results into a job summary."
+---
+
+This page explains the end-to-end journey of a video file through Overwatch: from probe and chunk planning, through four LLM analysis passes, to the merged chunk model and the job-level summary that drives agents and search.
+
+## Architecture overview
+
+```text
+Video file / upload
+       │
+       ▼
+  ffprobe + chunk planner
+       │
+       ▼ (per chunk, MP4 bytes)
+  Multimodal LLM  ──────────► observe → main events → security/logistics → attendance
+       │
+       ▼
+  ChunkAnalysisMerged  ──────► ChromaDB (bge-small text embeddings)
+       │
+       ▼
+  JobSummaryPayload
+       │
+       ├──► 7 text agents (async queue, orchestrable, industry packs)
+       │             │
+       │             └──► ChromaDB (agent text embeddings)
+       │
+       └──► SigLIP frame indexer (fire-and-forget background task)
+                     │
+                     ├──► ChromaDB (SigLIP image embeddings)
+                     ├──► visual_alert events (SQLite)
+                     ├──► scene_changes event (SQLite)
+                     ├──► frame_occupancy event (SQLite)
+                     ├──► frame_keyframes event (SQLite)
+                     └──► frame_anomalies event (SQLite)
+```
+
+## Step 1: Probing with ffprobe
+
+Before any analysis begins, Overwatch calls `ffprobe` on the video file to extract metadata — duration, codec, resolution, and average frame rate. This produces a `probe` event with a `PipelineProbePayload` and feeds the chunk planner.
+
+## Step 2: Chunk planning
+
+Overwatch divides each video into time-bounded segments using the probe metadata. The planner targets 1 FPS and caps segments at 60 seconds each. The number of chunks actually analysed is bounded by `VLLM_MAX_CHUNKS_PER_JOB` (default: 4) as a cost cap.
+
+Each planned chunk is described by a `ChunkPlanItem`:
+
+```python
+class ChunkPlanItem(BaseModel):
+    chunk_index: int
+    start_frame: int
+    end_frame: int
+    start_pts_ms: int
+    end_pts_ms: int
+```
+
+The full plan is persisted as a `chunk_plan` event before any LLM calls begin, so you can always inspect how a job was segmented.
+
+## Step 3: Four LLM analysis passes per chunk
+
+Each chunk passes through four sequential LLM calls. The first pass is multimodal — it sends the raw MP4 bytes to the model. The remaining three passes are text-only, operating on the JSON produced by the observation pass.
+
+| Pass | Type | Output |
+|------|------|--------|
+| **Observe** | Multimodal (MP4 → LLM) | `scene_summary`, `observations[]` (what / where / when) |
+| **Main events** | Text specialist | `main_events[]` with confidence |
+| **Security + Logistics** | Text specialist | `security[]` with severity, `logistics[]` with action |
+| **Attendance** | Text specialist | `approx_people_visible`, `entries`, `exits` — counts only, no identity |
+
+<Note>
+The **observe** pass requires `VLLM_MULTIMODAL_ENABLED=true` (the default) and a model that accepts embedded video via the OpenAI-compatible `video_url` content type. The three specialist passes are text-only and work with any chat completions model. Set `VLLM_MULTIMODAL_ENABLED=false` to skip video encoding entirely.
+</Note>
+
+### Observe pass
+
+The observe pass encodes the MP4 segment as a base64 data URI and sends it to the model along with a structured prompt. The model returns a `scene_summary` string and a list of `ObservationItem` entries, each capturing what happened, where approximately, and any timing hint:
+
+```python
+class ObservationItem(BaseModel):
+    what: str
+    where_approx: str | None = None
+    when_hint: str | None = None
+
+class ObservationsPass(BaseModel):
+    scene_summary: str = ""
+    observations: list[ObservationItem] = []
+```
+
+### Main events pass
+
+The main events pass receives the observations JSON as text and extracts discrete, titled events with an optional confidence score:
+
+```python
+class MainEventItem(BaseModel):
+    title: str
+    detail: str = ""
+    confidence: float | None = None  # 0.0–1.0
+```
+
+### Security and logistics pass
+
+This pass identifies security concerns and logistics activities from the observation text. Security items carry a severity label; logistics items describe object-level changes:
+
+```python
+class SecurityItem(BaseModel):
+    category: str
+    description: str
+    severity: Literal["low", "medium", "high", "info", "unknown"] = "unknown"
+    confidence: float | None = None
+
+class LogisticsItemStructured(BaseModel):
+    label: str
+    description: str = ""
+    action: Literal["appeared", "moved", "removed", "unknown"] = "unknown"
+```
+
+### Attendance pass
+
+The attendance pass counts people without capturing any identity. It produces only numeric counts — no names, no facial descriptions:
+
+```python
+class AttendanceOut(BaseModel):
+    approx_people_visible: int | None = None
+    entries: int = 0
+    exits: int = 0
+    notes: str | None = None
+```
+
+## Step 4: Merging into ChunkAnalysisMerged
+
+After all four passes complete, Overwatch merges their outputs into a single `ChunkAnalysisMerged` model. This is the canonical record for one chunk and the unit that gets indexed into ChromaDB:
+
+```python
+class ChunkAnalysisMerged(BaseModel):
+    chunk_index: int
+    start_pts_ms: int
+    end_pts_ms: int
+    start_frame: int
+    end_frame: int
+    scene_summary: str = ""
+    main_events: list[MainEventItem] = []
+    security: list[SecurityItem] = []
+    logistics: list[LogisticsItemStructured] = []
+    attendance: AttendanceOut
+```
+
+Each `ChunkAnalysisMerged` is appended as a `chunk_analysis` event in SQLite and immediately indexed into the `overwatch_events` ChromaDB collection for text search.
+
+## Step 5: Rolling up into JobSummaryPayload
+
+Once all analysed chunks are merged, Overwatch builds a `JobSummaryPayload` that aggregates the full analysis:
+
+```python
+class JobSummaryPayload(BaseModel):
+    schema_version: Literal["1"] = "1"
+    source_path: str
+    duration_sec: float | None = None
+    planned_chunk_count: int = 0
+    analysed_chunk_count: int = 0
+    chunk_analyses: list[ChunkAnalysisMerged] = []
+```
+
+The payload is written to `jobs.summary_json` in SQLite and the job status transitions to `completed`. From this point, the seven job-level agents can run over the summary JSON, and the SigLIP frame indexer starts as a fire-and-forget background task.
